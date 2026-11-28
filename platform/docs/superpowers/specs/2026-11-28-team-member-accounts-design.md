@@ -1,6 +1,6 @@
 # Team accounts: a login for every student and coordinator
 
-Status: draft for the user's approval · 28 November 2026
+Status: approved by the user · 28 November 2026
 
 ## Why
 
