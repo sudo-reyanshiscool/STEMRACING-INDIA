@@ -5,14 +5,16 @@ import { FILE_KINDS, validateTeamFile, type TeamFileKind, type TeamFileInput } f
 import {routeHref} from './router';
 import { h } from './dom';
 import { errorText, notFound } from './common';
+import { ApiError } from '../api';
+import { fullTeamIds } from './staff';
 
 export async function teamFilesScreen(ctx: Ctx, eventId: string, portfoliosOnly=false, guideGate?: SubmissionGuideGate): Promise<HTMLElement> {
-  const [event,roles,teams,allFiles]=await Promise.all([ctx.api.getEvent(eventId),ctx.api.myRoles(eventId),ctx.api.listTeams(eventId),ctx.api.listTeamFiles(eventId)]);
+  const [event,roles,teams,allFiles]=await Promise.all([ctx.api.getEvent(eventId),ctx.api.myRoles(eventId),ctx.api.listTeams(eventId),ctx.api.listTeamFiles(eventId).catch((e):never[]=>{if(e instanceof ApiError&&e.code==='forbidden')return [];throw e;})]);
   const files=allFiles.filter(f=>!portfoliosOnly||f.kind!=='logo');
   if(!event||!roles.length)return notFound('Team files are unavailable.');
   let alive=true;ctx.onLeave(()=>{alive=false;});
   const staff=roles.some(r=>r.role==='chair'||r.role==='organiser');
-  const managed=roles.filter(r=>r.role==='team_manager').map(r=>r.teamId);
+  const managed=fullTeamIds(roles);
   const uploadTeams=teams.filter(t=>staff||managed.includes(t.id));
   const manager=managerOnly(roles);
   const root=h('div',{class:manager?`garage ${portfoliosOnly?'garage-upload':'garage-files'} stack stack--lg`:'stack stack--lg'},manager&&!portfoliosOnly?garageHeader('Your team / Files','Team files','Your team identity and competition documents, ready for the judges.'):h(portfoliosOnly?'h2':'h1',null,portfoliosOnly?'Upload and download portfolios':'Team files'),h('p',{class:'lead'},portfoliosOnly?'PDF portfolios, up to 12 MB each. Access follows judging assignments and declared conflicts.':'Upload team artwork and portfolios. Portfolio access follows judging assignments and declared conflicts.'));

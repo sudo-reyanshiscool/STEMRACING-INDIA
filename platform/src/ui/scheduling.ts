@@ -1,5 +1,5 @@
 import type {Ctx} from './ctx';
-import type {Panel,TeamRow} from '../api';
+import {ApiError,type Panel,type TeamRow} from '../api';
 import {h} from './dom';
 import {errorText,notFound} from './common';
 import {PANEL_LABEL} from './labels';
@@ -24,8 +24,10 @@ function timeline(doc:ScheduleDoc,activities:Activity[],teams:TeamRow[],editing?
  if(!activities.length)list.append(h('p',{class:'notice'},'No activities match this view.'));return list;
 }
 export async function myScheduleScreen(ctx:Ctx,eventId:string):Promise<HTMLElement> {
- const [event,teams,schedule]=await Promise.all([ctx.api.getEvent(eventId),ctx.api.listTeams(eventId),ctx.api.mySchedule(eventId)]);
+ const [event,teams,schedule]=await Promise.all([ctx.api.getEvent(eventId),ctx.api.listTeams(eventId),ctx.api.mySchedule(eventId).catch(e=>{if(e instanceof ApiError&&e.code==='forbidden')return null;throw e;})]);
  if(!event)return notFound('Event not found.');
+ // A student whose account was removed while signed in is refused here: the same screen as any page they cannot open.
+ if(!schedule)return notFound('My Schedule is available to team managers and team members.','#/','All events');
  const root=h('div',{class:'garage stack stack--lg'},garageHeader('Your team / On the clock','My Schedule',event.name),h('p',{class:'notice'},`All times use ${schedule.timezone}. Only the published schedule appears here.`));
  if(!schedule.publishedAt)return h('div',{class:'garage stack stack--lg'},...Array.from(root.childNodes),h('section',{class:'garage-results-wait stack'},h('h2',null,'Your schedule is on its way'),h('p',null,'The organisers have not published the stream allocations and schedule yet. Check back here for your official appointments.')));
  for(const own of schedule.teams){const team=teams.find(t=>t.id===own.teamId);root.append(h('section',{class:'stack'},h('div',{class:'garage-section-head'},h('h2',null,`${team?.number??''} · ${team?.name??'Your team'}`),h('span',{class:'garage-status'},own.stream??'Awaiting allocation')),timeline({timezone:schedule.timezone,streams:own.stream?[{id:'own',name:own.stream}]:[],allocations:[],exemptions:[],resources:[],activities:own.activities,days:[]},own.activities.map(a=>a.scope==='stream'?{...a,streamId:'own'}:a),teams)));}

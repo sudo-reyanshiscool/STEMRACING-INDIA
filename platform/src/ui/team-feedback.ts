@@ -1,4 +1,5 @@
 import {managerOnly,garageHeader} from './team-garage';
+import { memberOnly, teamIds } from './staff';
 import type { Ctx } from './ctx';
 import type { Panel } from '../api';
 import { h } from './dom';
@@ -8,7 +9,7 @@ import { PANEL_LABEL } from './labels';
 export async function teamFeedbackScreen(ctx: Ctx, eventId: string): Promise<HTMLElement> {
   const roles = await ctx.api.myRoles(eventId);
   const staff = roles.some(r => r.role === 'organiser' || r.role === 'chair');
-  const managed = roles.filter(r => r.role === 'team_manager').map(r => r.teamId);
+  const managed = teamIds(roles);
   if (!staff && !managed.length) return notFound('Team feedback is available to team managers, organisers and the Chair.');
   const [teams, concerns] = await Promise.all([ctx.api.listTeams(eventId), ctx.api.listTeamConcerns(eventId)]);
   const root = h('div', {class: managerOnly(roles)?'garage garage-feedback stack stack--lg':'stack stack--lg'}, managerOnly(roles)?garageHeader('Your team / Support','Team feedback','A direct line to the organisers. Share what happened and follow the response.'):h('h1', null, 'Team feedback'),
@@ -27,7 +28,7 @@ export async function teamFeedbackScreen(ctx: Ctx, eventId: string): Promise<HTM
       catch (err) { alert.textContent=errorText(err); submit.disabled=false; }
     }}, h('h2',null,'Report a concern'),h('label',{class:'field',for:'concern-team'},h('span',{class:'field__label'},'Team'),team),
     h('label',{class:'field',for:'concern-panel'},h('span',{class:'field__label'},'Judging panel'),panel),h('label',{class:'field',for:'concern-message'},h('span',{class:'field__label'},'What happened?'),message),
-    h('p',{class:'muted'},'Your submission and the organiser response are visible to your team managers, organisers and the Chair.'),submit);
+    h('p',{class:'muted'},memberOnly(roles)?'Your submission and the organiser response are visible to your team, organisers and the Chair.':'Your submission and the organiser response are visible to your team managers, organisers and the Chair.'),submit);
     message.addEventListener('input',()=>message.setCustomValidity(''));
     root.append(form);
   }
@@ -39,6 +40,7 @@ export async function teamFeedbackScreen(ctx: Ctx, eventId: string): Promise<HTM
       const team = teams.find(t=>t.id===c.teamId);
       const card = h('section',{class:'row stack'},h('h3',null,team ? `${team.number} · ${team.name}` : 'Team'),
         h('p',{class:'muted'},`${PANEL_LABEL[c.panel]} · ${c.status === 'open' ? 'Open' : 'Resolved'} · ${new Date(c.createdAt).toLocaleString()}`),
+        c.sentBy ? h('p',{class:'muted small'},`Sent by ${c.sentBy}`) : null,
         h('p',{style:'white-space:pre-wrap'},c.message));
       if(c.response) card.append(h('h4',null,'Organiser response'),h('p',{style:'white-space:pre-wrap'},c.response));
       if(staff && c.status==='open') {

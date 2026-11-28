@@ -184,6 +184,8 @@ import type { Car, Inspection, Measurements } from '../technical';
 export interface TeamConcern {
   id: string; eventId: string; teamId: string; panel: Panel; message: string;
   status: 'open' | 'resolved'; response: string; createdAt: string;
+  /** Who sent it: the sender's account name, or `Team manager`. */
+  sentBy: string;
 }
 export interface InspectionScope {revision: number; articles: string[] | null; locked: boolean}
 export interface Api {

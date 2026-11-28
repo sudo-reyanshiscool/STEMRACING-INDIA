@@ -7,9 +7,11 @@ import {submissionErrorText as errorText,validateSubmission,SubmissionValidation
 const fields={team_logo:'teamLogo',car_render_fl:'carRenderFL',car_render_fr:'carRenderFR',car_model_3d:'carModel3D',model_materials:'modelMaterials',school_logo:'schoolLogo'} as const;
 const isLogo=(key:CompulsoryAssetKey)=>key==='team_logo'||key==='school_logo';
 
-export async function compulsoryAssetsSection(ctx:Ctx,eventId:string,teams:TeamRow[],managedTeamIds:string[],isStaff:boolean):Promise<HTMLElement>{
+export async function compulsoryAssetsSection(ctx:Ctx,eventId:string,teams:TeamRow[],managedTeamIds:string[],isStaff:boolean,writeTeamIds:string[]=managedTeamIds):Promise<HTMLElement>{
  const [event,roles]=await Promise.all([ctx.api.getEvent(eventId),ctx.api.myRoles(eventId)]);
- const readOnly=!!event?.resultsReleased||roles.some(r=>r.role==='spectator');
+ const lockedAll=!!event?.resultsReleased||roles.some(r=>r.role==='spectator');
+ /** A student reads their team's media and changes none of it. */
+ const viewOnly=(target:string)=>!isStaff&&!roles.some(r=>r.role==='spectator')&&!writeTeamIds.includes(target);
  const available=teams.filter(t=>isStaff||roles.some(r=>r.role==='spectator')||managedTeamIds.includes(t.id));
  const root=h('section',{class:'stack stack--lg compulsory-assets-container'});if(!available.length)return root;
  let teamId=available[0].id,request=0,alive=true;
@@ -32,6 +34,7 @@ export async function compulsoryAssetsSection(ctx:Ctx,eventId:string,teams:TeamR
   const url=URL.createObjectURL(new Blob([Uint8Array.from(atob(f.base64),c=>c.charCodeAt(0))],{type:'application/octet-stream'}));h('a',{href:url,download:f.name}).click();setTimeout(()=>URL.revokeObjectURL(url),1000);
  };
  function render(state:TeamCompulsoryAssets,target:string){
+  const readOnly=lockedAll||viewOnly(target);
   body.replaceChildren();
   body.append(h('article',{class:'card stack'},h('strong',null,`${available.find(t=>t.id===target)?.name} · ${state.completedCount} / ${state.totalCount} media categories submitted`),h('progress',{max:state.totalCount,value:state.completedCount,'aria-label':`${state.completedCount} of ${state.totalCount} compulsory assets submitted`}),h('p',{class:'muted small'},state.isAllCompleted?'All media categories have submissions. Organiser review is still required.':'Complete the missing categories below. Portraits must cover your full registered team.')));
   if(readOnly)body.append(h('p',{class:'notice'},event?.resultsReleased?'Results are released. Submissions are read-only.':'Read-only media access.'));
@@ -69,7 +72,7 @@ export async function compulsoryAssetsSection(ctx:Ctx,eventId:string,teams:TeamR
   body.append(h('form',{class:'card stack','data-asset':'school_name',onsubmit:(e:Event)=>{e.preventDefault();void run(schoolSave,async()=>{await ctx.api.saveSchoolName(eventId,target,validateSubmission(()=>validateSchoolName(schoolInput.value)),state.revision);});}},h('h3',null,'School Name'),h('p',{class:'muted'},'The full official name of your school or institution. It appears with your team in results, on screen and in print, so check the spelling and capitalisation.'),h('label',{class:'field'},'School or institution',schoolInput),schoolSave));
   const members=state.memberPortraits??[];
   const portraitCard=h('article',{class:'card stack','data-asset':'member_portraits'},h('h3',null,'Individual Team Member Portraits'),h('p',{class:'muted'},'Add a JPG or PNG portrait (up to 2 MB), name and role for every registered member. The platform has no separate member roster to check this automatically.'));
-  for(const m of members){const remove=h('button',{class:'btn btn--ghost btn--small',disabled:readOnly,onclick:()=>void run(remove,async()=>{await ctx.api.saveTeamMemberPortraits(eventId,target,members.filter(x=>x.id!==m.id),state.revision);})},'Remove');portraitCard.append(h('div',{class:'row'},m.photoBase64?h('img',{src:`data:${m.photoMime};base64,${m.photoBase64}`,alt:m.name,width:64,height:64}):null,h('strong',null,m.name),h('p',null,m.role),remove));}
+  for(const m of members){const remove=viewOnly(target)?null:h('button',{class:'btn btn--ghost btn--small',disabled:readOnly,onclick:()=>void run(remove!,async()=>{await ctx.api.saveTeamMemberPortraits(eventId,target,members.filter(x=>x.id!==m.id),state.revision);})},'Remove');portraitCard.append(h('div',{class:'row'},m.photoBase64?h('img',{src:`data:${m.photoMime};base64,${m.photoBase64}`,alt:m.name,width:64,height:64}):null,h('strong',null,m.name),h('p',null,m.role),remove));}
   if(!readOnly){
    const name=h('input',{required:true,maxlength:100,'aria-label':'Member name'}),role=h('input',{required:true,maxlength:100,'aria-label':'Member role'}),photo=h('input',{type:'file',accept:'.jpg,.jpeg,.png',required:true,'aria-label':'Member portrait'});
    const add=h('button',{class:'btn btn--primary',type:'submit'},'Add Member Portrait');

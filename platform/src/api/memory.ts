@@ -130,8 +130,8 @@ export class MemoryApi implements Api {
     state.published=copy(state.draft);state.publishedAt=new Date().toISOString();state.revision++;state.history.unshift({revision:state.revision,action:'publish',at:state.publishedAt});this.schedules.set(eventId,state);
   }
   async mySchedule(eventId:string) {
-    this.require(eventId,'team_manager');const state=this.schedules.get(eventId),doc=state?.published;
-    return {timezone:doc?.timezone??'Asia/Kolkata',publishedAt:state?.publishedAt??null,teams:this.teams.filter(t=>t.eventId===eventId&&this.rolesOf(eventId).some(r=>r.role==='team_manager'&&r.teamId===t.id)).map(t=>({teamId:t.id,stream:doc?.streams.find(s=>doc.allocations.some(a=>a.teamId===t.id&&a.streamId===s.id))?.name??null,activities:doc?teamActivities(doc,t.id).map(a=>({...copy(a),teamIds:a.scope==='teams'?[t.id]:[],resourceNames:a.resourceIds.map(id=>doc.resources.find(r=>r.id===id)?.name??'Resource')})):[]}))};
+    const mine=this.readTeams(eventId);if(!mine.length)throw new ApiError('forbidden','You do not have permission to do that');const state=this.schedules.get(eventId),doc=state?.published;
+    return {timezone:doc?.timezone??'Asia/Kolkata',publishedAt:state?.publishedAt??null,teams:this.teams.filter(t=>t.eventId===eventId&&mine.includes(t.id)).map(t=>({teamId:t.id,stream:doc?.streams.find(s=>doc.allocations.some(a=>a.teamId===t.id&&a.streamId===s.id))?.name??null,activities:doc?teamActivities(doc,t.id).map(a=>({...copy(a),teamIds:a.scope==='teams'?[t.id]:[],resourceNames:a.resourceIds.map(id=>doc.resources.find(r=>r.id===id)?.name??'Resource')})):[]}))};
   }
   private guideProgress = new Map<string, {watched: number; at: number; complete: boolean}>();
   async submissionGuideState(eventId: string): Promise<SubmissionGuideState> {
@@ -167,9 +167,10 @@ export class MemoryApi implements Api {
     if(!this.teamFiles.some(f=>f.eventId===eventId&&f.teamId===teamId&&f.kind===kind&&f.revision===revision))throw new ApiError('locked','Successful portfolio upload required');
   }
   async submissionState(eventId:string) {
-    this.require(eventId,'organiser','chair','spectator','team_manager');
+    const mine=this.readTeams(eventId);
+    if(!this.has(eventId,'organiser','chair','spectator')&&!mine.length)throw new ApiError('forbidden','You do not have permission to do that');
     const state=this.submissionRows(eventId);
-    if(!this.has(eventId,'organiser','chair','spectator'))state.rows=state.rows.filter(row=>this.rolesOf(eventId).some(r=>r.role==='team_manager'&&r.teamId===row.teamId));
+    if(!this.has(eventId,'organiser','chair','spectator'))state.rows=state.rows.filter(row=>mine.includes(row.teamId));
     return state;
   }
   async saveSubmissionRules(eventId:string,revision:number,rules:SubmissionRule[]) {
@@ -188,13 +189,13 @@ export class MemoryApi implements Api {
   private teamFiles: Array<TeamFile & {base64:string}> = [];
   private readsTeamFile(file: TeamFile): boolean {
     if(this.has(file.eventId,'organiser','chair','spectator'))return true;
-    if(this.rolesOf(file.eventId).some(r=>r.role==='team_manager' && r.teamId===file.teamId))return true;
+    if(this.readTeams(file.eventId).includes(file.teamId))return true;
     if(this.conflicted(file.eventId,file.teamId)||this.exemptions.some(x=>x.eventId===file.eventId&&x.teamId===file.teamId&&x.judgeId===this.me?.userId))return false;
     const panel=FILE_PANEL[file.kind];
     return panel===null ? this.rolesOf(file.eventId).some(r=>r.role!=='team_manager') : this.canScore(file.eventId,panel,file.teamId)||this.rolesOf(file.eventId).some(r=>r.role==='lead_judge'&&r.panel===panel);
   }
   async listTeamFiles(eventId:string) {
-    this.require(eventId,'organiser','chair','spectator','judge','lead_judge','scrutineer','race_official','team_manager');
+    if(!this.has(eventId,'organiser','chair','spectator','judge','lead_judge','scrutineer','race_official','team_manager')&&!this.readTeams(eventId).length)throw new ApiError('forbidden','You do not have permission to do that');
     return copy(this.teamFiles.filter(f=>f.eventId===eventId&&this.readsTeamFile(f)).map(({base64,...metadata})=>metadata));
   }
   async uploadTeamFile(eventId:string,teamId:string,revision:number,input:TeamFileInput) {
@@ -226,18 +227,18 @@ export class MemoryApi implements Api {
   }
   private concerns: TeamConcern[] = [];
   async listTeamConcerns(eventId: string) {
-    this.require(eventId, 'organiser', 'chair', 'spectator', 'team_manager');
     const staff = this.has(eventId, 'organiser', 'chair', 'spectator');
-    const teams = this.rolesOf(eventId).filter(r => r.role === 'team_manager').map(r => r.teamId);
+    const teams = this.readTeams(eventId);
+    if (!staff && !teams.length) throw new ApiError('forbidden', 'You do not have permission to do that');
     return copy(this.concerns.filter(c => c.eventId === eventId && (staff || teams.includes(c.teamId))).slice().reverse());
   }
   async submitTeamConcern(eventId: string, teamId: string, panel: Panel, message: string) {
-    this.require(eventId, 'team_manager');
-    if (!this.rolesOf(eventId).some(r => r.role === 'team_manager' && r.teamId === teamId)) throw new ApiError('forbidden', 'Only your own team');
+    const own = this.sideRoles(eventId).find(r => (r.role === 'team_manager' || r.role === 'team_member') && r.teamId === teamId);
+    if (!own) throw new ApiError('forbidden', 'Only your own team');
     this.teamOrThrow(eventId, teamId);
     if (!PANELS.includes(panel)) throw new ApiError('invalid', 'Invalid panel');
     message = this.text(message, 'Concern', 4000);
-    this.concerns.push({id: nid('concern'), eventId, teamId, panel, message, status: 'open', response: '', createdAt: new Date().toISOString()});
+    this.concerns.push({id: nid('concern'), eventId, teamId, panel, message, status: 'open', response: '', createdAt: new Date().toISOString(), sentBy: own.name?.trim() || 'Team manager'});
   }
   async resolveTeamConcern(eventId: string, id: string, response: string) {
     this.require(eventId, 'organiser', 'chair');
@@ -679,6 +680,10 @@ export class MemoryApi implements Api {
     }
     return rows;
   }
+  /** What the person holds at the event, with a student's own team-side row (a student is never in `roles`, so never staff). */
+  private sideRoles(eventId: string): RoleRow[] { return [...this.rolesOf(eventId), ...this.teamAccounts.memberRows(eventId)]; }
+  /** Teams the person manages or is a student on: the teams they may read. */
+  private readTeams(eventId: string): string[] { return [...new Set(this.sideRoles(eventId).filter((r) => (r.role === 'team_manager' || r.role === 'team_member') && r.teamId).map((r) => r.teamId as string))]; }
   private has(eventId: string, ...roles: Role[]) { return this.rolesOf(eventId).some((r) => roles.includes(r.role)); }
   private require(eventId: string, ...roles: Role[]) {
     if (!this.has(eventId, ...roles)) throw new ApiError('forbidden', 'You do not have permission to do that');
@@ -799,7 +804,7 @@ export class MemoryApi implements Api {
   }
   async getEvent(id: string) {
     const e = this.events.find((x) => x.id === id);
-    if (!e || this.deletedEvents.has(id) || !(e.resultsReleased || this.rolesOf(id).length > 0)) return null;
+    if (!e || this.deletedEvents.has(id) || !(e.resultsReleased || this.sideRoles(id).length > 0)) return null;
     return copy(e);
   }
   private organiserOf(eventId: string) {
@@ -987,8 +992,8 @@ export class MemoryApi implements Api {
     return this.getRacingSetup(eventId);
   }
   async listRaces(eventId: string) {
-    const roles = this.rolesOf(eventId);
-    return copy(roles.length && (roles.some(r => r.role !== 'team_manager') || this.released(eventId)) ? this.races.filter(r => r.eventId === eventId) : []);
+    const roles = this.sideRoles(eventId);
+    return copy(roles.length && (roles.some(r => r.role !== 'team_manager' && r.role !== 'team_member') || this.released(eventId)) ? this.races.filter(r => r.eventId === eventId) : []);
   }
   private raceFollowups = new Set<string>();
   async queueRaceFollowup(eventId: string, id: string, revision: number, mode: 'swap' | 'rerun') {
@@ -1038,9 +1043,8 @@ export class MemoryApi implements Api {
 
   // ---- teams
   async listTeams(eventId: string) {
-    const mine = this.rolesOf(eventId);
-    const staff = mine.some((r) => r.role !== 'team_manager');
-    const managed = mine.filter((r) => r.role === 'team_manager').map((r) => r.teamId);
+    const staff = this.rolesOf(eventId).some((r) => r.role !== 'team_manager');
+    const managed = this.readTeams(eventId);
     const released = this.released(eventId);
     return copy(this.teams.filter((t) => t.eventId === eventId && (released || staff || managed.includes(t.id))));
   }
@@ -1242,7 +1246,7 @@ export class MemoryApi implements Api {
     const mine = this.rolesOf(eventId);
     const leadPanels = mine.filter((r) => r.role === 'lead_judge').map((r) => r.panel);
     const canSeeSpecification=mine.some(r=>r.role!=='team_manager');
-    const managed = mine.filter((r) => r.role === 'team_manager').map((r) => r.teamId);
+    const managed = this.readTeams(eventId);
     return copy(this.cards.filter((c) => c.eventId === eventId && (
       staff || c.judgeId === me || leadPanels.includes(c.panel)
       || (c.status === 'submitted' && ((c.panel==='scrutineering' && canSeeSpecification) || (released && managed.includes(c.teamId))))
@@ -1279,7 +1283,7 @@ export class MemoryApi implements Api {
   }
   async listPenalties(eventId: string) {
     if (this.has(eventId, 'chair', 'organiser', 'spectator')) return copy([...this.penalties.filter((p) => p.eventId === eventId),...this.automaticPenalties(eventId)]);
-    const managed = this.rolesOf(eventId).filter((r) => r.role === 'team_manager').map((r) => r.teamId);
+    const managed = this.readTeams(eventId);
     return copy([...this.penalties.filter((p) => p.eventId === eventId&&this.released(eventId)),...this.automaticPenalties(eventId)].filter(p=>managed.includes(p.teamId)));
   }
   async addPenalty(eventId: string, teamId: string, points: number, reason: string) {
@@ -1330,7 +1334,7 @@ export class MemoryApi implements Api {
   }
   async releasedResults(eventId: string) {
     if(!this.released(eventId))return null;
-    const managed=this.rolesOf(eventId).filter(r=>r.role==='team_manager').map(r=>r.teamId);
+    const managed=this.readTeams(eventId);
     if(!managed.length)return null;
     const snapshots=this.snapshots.filter(s=>s.eventId===eventId && s.released);const latest=snapshots.at(-1);
     return latest?{...copy(latest),rows:copy(latest.rows.filter(r=>managed.includes(r.teamId)))}:null;
@@ -1342,11 +1346,11 @@ export class MemoryApi implements Api {
     return copy(this.snapshotInputs.get(snapshotId));
   }
   async listInspections(eventId: string) {
-    if (this.rolesOf(eventId).length === 0) throw new ApiError('forbidden', 'You do not have permission to do that');
+    if (this.sideRoles(eventId).length === 0) throw new ApiError('forbidden', 'You do not have permission to do that');
     const isStaff = this.has(eventId, 'chair', 'organiser', 'spectator');
     const isReleased = this.events.find((e) => e.id === eventId)?.resultsReleased ?? false;
     const isJudgeOrStaff = this.rolesOf(eventId).some((r) => r.role === 'judge' || r.role === 'scrutineer' || r.role === 'lead_judge' || r.role === 'chair' || r.role === 'organiser' || r.role==='spectator');
-    const myTeams = new Set(this.rolesOf(eventId).filter((r) => r.role === 'team_manager' && r.teamId).map((r) => r.teamId!));
+    const myTeams = new Set(this.readTeams(eventId));
 
     return copy(this.inspections.filter((i) => {
       if (i.eventId !== eventId) return false;
@@ -1359,13 +1363,13 @@ export class MemoryApi implements Api {
     }));
   }
   async getInspection(eventId: string, teamId: string, car: Car) {
-    if (this.rolesOf(eventId).length === 0) throw new ApiError('forbidden', 'You do not have permission to do that');
+    if (this.sideRoles(eventId).length === 0) throw new ApiError('forbidden', 'You do not have permission to do that');
     const found = this.inspections.find((i) => i.eventId === eventId && i.teamId === teamId && i.car === car);
     if (!found) return null;
     const isStaff = this.has(eventId, 'chair', 'organiser', 'spectator');
     const isReleased = this.events.find((e) => e.id === eventId)?.resultsReleased ?? false;
     const isJudgeOrStaff = this.rolesOf(eventId).some((r) => r.role === 'judge' || r.role === 'scrutineer' || r.role === 'lead_judge' || r.role === 'chair' || r.role === 'organiser' || r.role==='spectator');
-    const myTeams = new Set(this.rolesOf(eventId).filter((r) => r.role === 'team_manager' && r.teamId).map((r) => r.teamId!));
+    const myTeams = new Set(this.readTeams(eventId));
     if (isStaff || found.inspectorId === this.me?.userId) return copy(found);
     if (found.status === 'submitted') {
       if (isJudgeOrStaff) return copy(found);
@@ -1517,9 +1521,9 @@ export class MemoryApi implements Api {
   private photoJobs: Array<{ id: string; eventId: string; teamId: string; photoId: string; version: number; status: PhotoProcessingStatus; attempts: number; maxAttempts: number; scheduledAt: string; error?: string }> = [];
 
   async listTeamPhotos(eventId: string): Promise<TeamPhoto[]> {
-    this.require(eventId, 'organiser', 'chair', 'spectator', 'team_manager');
     const isStaff = this.has(eventId, 'organiser', 'chair', 'spectator');
-    const managedTeams = this.rolesOf(eventId).filter(r => r.role === 'team_manager').map(r => r.teamId);
+    const managedTeams = this.readTeams(eventId);
+    if (!isStaff && !managedTeams.length) throw new ApiError('forbidden', 'You do not have permission to do that');
     return copy(this.teamPhotos
       .filter(p => p.eventId === eventId && (isStaff || managedTeams.includes(p.teamId)))
       .map(({ originalBase64, processedBase64, approvedBase64, ...rest }) => ({
@@ -1531,13 +1535,13 @@ export class MemoryApi implements Api {
   }
 
   async downloadTeamPhoto(eventId: string, teamId: string, which: 'original' | 'processed' | 'approved') {
-    this.require(eventId, 'organiser', 'chair', 'spectator', 'team_manager', 'judge', 'lead_judge', 'scrutineer', 'race_official');
+    if (!this.has(eventId, 'organiser', 'chair', 'spectator', 'team_manager', 'judge', 'lead_judge', 'scrutineer', 'race_official') && !this.readTeams(eventId).length) throw new ApiError('forbidden', 'You do not have permission to do that');
     const p = this.teamPhotos.find(p => p.eventId === eventId && p.teamId === teamId);
     if (!p) throw new ApiError('not-found', 'Photograph not found');
 
     if (which === 'original') {
       const isStaff = this.has(eventId, 'organiser', 'chair');
-      const isMgr = this.rolesOf(eventId).some(r => r.role === 'team_manager' && r.teamId === teamId);
+      const isMgr = this.readTeams(eventId).includes(teamId);
       if (!isStaff && !isMgr) throw new ApiError('forbidden', 'Only event staff or your team may access the original photograph');
       return {
         teamId,
@@ -1551,7 +1555,7 @@ export class MemoryApi implements Api {
       };
     } else if (which === 'processed') {
       const isStaff = this.has(eventId, 'organiser', 'chair', 'spectator');
-      const isMgr = this.rolesOf(eventId).some(r => r.role === 'team_manager' && r.teamId === teamId);
+      const isMgr = this.readTeams(eventId).includes(teamId);
       if (!isStaff && !isMgr) throw new ApiError('forbidden', 'Access denied');
       if (!p.processedBase64) throw new ApiError('not-found', 'Processed cutout not ready');
       return {
@@ -1566,7 +1570,7 @@ export class MemoryApi implements Api {
       };
     } else {
       const isStaff = this.has(eventId, 'organiser', 'chair', 'spectator');
-      const isMgr = this.rolesOf(eventId).some(r => r.role === 'team_manager' && r.teamId === teamId);
+      const isMgr = this.readTeams(eventId).includes(teamId);
       const isMember = this.rolesOf(eventId).length > 0 || this.released(eventId);
       if (!isStaff && !isMgr && !isMember) throw new ApiError('forbidden', 'Access denied');
       if (p.approvalStatus !== 'approved' || !p.approvedBase64) throw new ApiError('not-found', 'Approved photograph unavailable');
@@ -1901,15 +1905,17 @@ export class MemoryApi implements Api {
   }
 
   private mediaAccess(eventId:string,teamId:string,write=false) {
-    this.require(eventId,...(write?['organiser','chair','team_manager'] as const:['organiser','chair','spectator','team_manager'] as const));
+    if(write)this.require(eventId,'organiser','chair','team_manager');
+    else if(!this.has(eventId,'organiser','chair','spectator','team_manager')&&!this.readTeams(eventId).length)throw new ApiError('forbidden','You do not have permission to do that');
     this.teamOrThrow(eventId,teamId);
-    if(!this.has(eventId,'organiser','chair','spectator')&&!this.rolesOf(eventId).some(r=>r.role==='team_manager'&&r.teamId===teamId))throw new ApiError('forbidden','Only your own team');
+    if(!this.has(eventId,'organiser','chair','spectator')&&!(write?this.rolesOf(eventId).some(r=>r.role==='team_manager'&&r.teamId===teamId):this.readTeams(eventId).includes(teamId)))throw new ApiError('forbidden','Only your own team');
     if(write)this.frozen(eventId,'team media');
   }
   /** Nothing here leaves this browser, so there is no link for another device to follow. */
   async showScreenLink(eventId: string): Promise<{ key: string; n: number } | null> { this.require(eventId, 'organiser', 'chair'); return null; }
   async publishShowScreen(eventId: string, _n: number, _state: Record<string, unknown>): Promise<void> { this.require(eventId, 'organiser', 'chair'); }
   async teamBrandingProfile(eventId:string,teamId:string){
+    this.require(eventId,'organiser','chair','spectator','team_manager');
     const state=await this.getCompulsoryAssets(eventId,teamId);const event=await this.getEvent(eventId);
     return assembleTeamBrandingProfile(event!,this.teamOrThrow(eventId,teamId),state);
   }

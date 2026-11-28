@@ -12,6 +12,8 @@ export async function teamPhotoUploadSection(
   teams: TeamRow[],
   managedTeamIds: string[],
   isStaff: boolean,
+  /** The teams the person may change (they manage them). The rest of `managedTeamIds` are read-only. */
+  writeTeamIds: string[] = managedTeamIds,
 ): Promise<HTMLElement> {
   const event=await ctx.api.getEvent(eventId);
   const uploadTeams = teams.filter((t) => isStaff || managedTeamIds.includes(t.id));
@@ -130,15 +132,17 @@ export async function teamPhotoUploadSection(
       thumbHolder.append(imgPreview, details);
       currentPhotoHolder.append(
         thumbHolder,
-        h('p', { class: 'small muted' }, 'Original photograph is safely preserved. You can replace it with a higher-resolution photograph below at any time.'),
+        ...(!isStaff&&!writeTeamIds.includes(currentTeamId)?[]:[h('p', { class: 'small muted' }, 'Original photograph is safely preserved. You can replace it with a higher-resolution photograph below at any time.')]),
       );
     } else {
       currentPhotoHolder.append(
-        h('p', { class: 'notice' }, 'No official photograph uploaded yet. Please upload your team photograph below.'),
+        h('p', { class: 'notice' }, !isStaff&&!writeTeamIds.includes(currentTeamId)?'No official photograph has been uploaded yet.':'No official photograph uploaded yet. Please upload your team photograph below.'),
       );
     }
 
     if(event?.resultsReleased){currentPhotoHolder.append(h('p',{class:'notice'},'Results are released. Photograph uploads are locked.'));return;}
+    // A student can look at their team's photograph, never change it.
+    if(!isStaff&&!writeTeamIds.includes(currentTeamId))return;
 
     // Upload Form
     const fileInput = h('input', {

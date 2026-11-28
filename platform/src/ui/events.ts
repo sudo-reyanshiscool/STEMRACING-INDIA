@@ -1,7 +1,7 @@
 import {COMPETITION_LEVEL_LABEL} from '../api';
 import { newEventsForm } from './event-builder';
 import { batchPeopleControl } from './batch-people';
-import {teamOnly} from './staff';
+import {managerOnly} from './team-garage';
 import { buttonBusy } from './button-busy';
 import { organiserControls, ownerRoleBadge } from './organisers';
 import type { Ctx } from './ctx';
@@ -23,7 +23,7 @@ export async function eventsScreen(ctx: Ctx): Promise<HTMLElement> {
   const owner=!hidden && access.kind==='admin' && !!viewer && access.viewerId===viewer.userId && access.ownerId===viewer.userId;
   const showcaseEvent = !ctx.demo ? events.find(e => e.id === SHOWCASE_EVENT_ID) : undefined;
   const showcaseAvailable = showcaseEvent ? canShowcase(showcaseEvent, await ctx.api.myRoles(showcaseEvent.id)) : false;
-  const teamView=!canCreate&&!access.kind&&events.length>0&&(await Promise.all(events.map(e=>ctx.api.myRoles(e.id)))).some(teamOnly);
+  const teamView=!canCreate&&!access.kind&&events.length>0&&(await Promise.all(events.map(e=>ctx.api.myRoles(e.id)))).some(managerOnly);
   let alive = true;
   ctx.onLeave(() => { alive = false; });
   const deletedSection = h('details', { class: 'section' }, h('summary', null, `Deleted events (${deleted.length})`));

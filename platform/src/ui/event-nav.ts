@@ -1,5 +1,5 @@
 import {managerOnly} from './team-garage';
-import { isStaff } from './staff';
+import { isStaff, memberOnly, teamIds } from './staff';
 import {spectatorOnly,SPECTATOR_PAGES} from './spectator';
 import { judgeOnly } from './judge-access';
 import type { EventRow, RoleRow } from '../api';
@@ -17,7 +17,9 @@ export function eventNav(event: EventRow, roles: RoleRow[], current: Route['name
   }
   const has = (...names: RoleRow['role'][]) => roles.some((r) => names.includes(r.role));
   const staff = has('organiser', 'chair');
-  const seesScores = isStaff(roles) || (has('team_manager') && event.resultsReleased);
+  /** On a team as its manager or as a student. */
+  const onTeam = teamIds(roles).length > 0;
+  const seesScores = isStaff(roles) || (onTeam && event.resultsReleased);
   const to = (name: string): Route => ({ name, eventId: event.id } as Route);
   /** Each page appears once, under the part of the event it belongs to. */
   const groups: Array<[string | null, Array<[string, Route] | false>]> = [
@@ -30,13 +32,13 @@ export function eventNav(event: EventRow, roles: RoleRow[], current: Route['name
     ]],
     ['Teams', [
       staff && ['Teams', to('teams')],
-      has('team_manager') && ['My Schedule', to('my-schedule')],
+      onTeam && ['My Schedule', to('my-schedule')],
       (staff || has('team_manager')) && ['Paddock Passes', to('passes')],
-      (staff || has('team_manager')) && ['Submissions', to('submissions')],
-      roles.length > 0 && ['Team files', to('team-files')],
+      (staff || onTeam) && ['Submissions', to('submissions')],
+      roles.length > 0 && !memberOnly(roles) && ['Team files', to('team-files')],
       (staff || has('team_manager')) && ['Team branding', to('branding')],
       staff && ['Media Assets', to('media')],
-      (staff || has('team_manager')) && ['Team feedback', to('team-feedback')],
+      (staff || onTeam) && ['Team feedback', to('team-feedback')],
     ]],
     ['Judging', [
       staff ? ['Judge', to('score')] : has('judge', 'scrutineer') && ['My scorecards', to('score')],
@@ -50,7 +52,7 @@ export function eventNav(event: EventRow, roles: RoleRow[], current: Route['name
     ]],
     ['Results', [
       staff && ['Rankings', to('rankings')],
-      ['Results', to('results')],
+      !(memberOnly(roles) && !event.resultsReleased) && ['Results', to('results')],
     ]],
   ];
   const link = ([name, route]: [string, Route]) =>

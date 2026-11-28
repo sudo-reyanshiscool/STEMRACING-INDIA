@@ -463,7 +463,8 @@ export function createApiFromClient(sb: SupabaseClient<any, any, any>, options: 
     async getInspectionScope(eventId) {return ok(await guard(()=>sb.rpc('inspection_scope',{p_event:eventId})));},
     async saveInspectionScope(eventId, revision, articles) {return ok(await guard(()=>sb.rpc('save_inspection_scope',{p_event:eventId,p_revision:revision,p_articles:articles})));},
     async listTeamConcerns(eventId) {
-      return await pages<any>((a, b) => sb.rpc('list_team_concerns', {p_event: eventId}).order('createdAt', {ascending: false}).order('id').range(a,b));
+      const rows = await pages<any>((a, b) => sb.rpc('list_team_concerns', {p_event: eventId}).order('createdAt', {ascending: false}).order('id').range(a,b));
+      return rows.map((r) => ({...r, sentBy: String(r.sentBy ?? '')}));
     },
     async submitTeamConcern(eventId, teamId, panel, message) {
       ok(await guard(() => sb.rpc('submit_team_concern', {p_event:eventId,p_team:teamId,p_panel:panel,p_message:message})));

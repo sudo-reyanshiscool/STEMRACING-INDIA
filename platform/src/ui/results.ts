@@ -1,4 +1,5 @@
 import {managerOnly,garageHeader} from './team-garage';
+import { memberOnly, teamIds } from './staff';
 import { ApiError, type CardRow, type FeedbackRow, type PenaltyRow, type TeamRow } from '../api';
 import type { RankRow, Ruleset } from '../engine';
 import { errorText, notFound, tag } from './common';
@@ -58,7 +59,9 @@ export async function resultsScreen(ctx: Ctx, eventId: string): Promise<HTMLElem
   if (!event) return notFound('These results have not been released, or the event was not found.', '#/', 'All events');
   const isStaff = roles.some((r) => r.role === 'organiser' || r.role === 'chair');
   const readStaff=isStaff||roles.some(r=>r.role==='spectator');
-  const managed = [...new Set(roles.filter((r) => r.role === 'team_manager' && r.teamId).map((r) => r.teamId as string))];
+  const managed = teamIds(roles);
+  // A student has no results page of their own until the results are out.
+  if (memberOnly(roles) && !event.resultsReleased) return notFound('These results have not been released, or the event was not found.', routeHref({ name: 'event', eventId }), event.name);
   // Staff and read-only spectators; the Api decides again what each of them may read.
   const downloads = readStaff ? jsonDownloads(ctx, event) : null;
   const [delivery, latest] = await Promise.all([isStaff?resultDelivery(ctx,event):null, readStaff ? ctx.api.latestSnapshot(eventId) : ctx.api.publicStandings(eventId)]);
