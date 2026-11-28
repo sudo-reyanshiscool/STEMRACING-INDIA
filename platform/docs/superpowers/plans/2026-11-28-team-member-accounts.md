@@ -126,6 +126,8 @@ Not changed, and must keep refusing members: `upload_team_file`, `upload_team_ph
   - `sweep`: as `member1`, for every table in `information_schema.role_table_grants` where grantee is `authenticated` and privilege is `SELECT`, select all rows; every row that has a `team_id` column is team1's, or the event is released and `mgr1` sees the same row. No row contains `member2@x.test` or `mgr2@x.test`.
   - `feedback carries the sender's name`: `member1` (account name `Asha K`) submits; `list_team_concerns` as `organiser` and as `mgr1` shows `sentBy = 'Asha K'`; as `member2` shows nothing.
   - `deleted and restored event` (Review Focus 5): `my_schedule` raises while deleted and returns after restore.
+  - `every use of is_member`: for each of its nine live uses (find them with `grep -n "is_member(" supabase/migrations/*.sql`, taking the latest definition of each object) one assertion as `member1` that the result is what `mgr1` gets for the same call, and never another team's unreleased data. `inspection_scope`, `list_team_files`, `reads_team_photo`, event branding, `events_select`, `races_read` are among them.
+  - `no function hands a member someone else's address`: the JSON text of `my_schedule`, `submission_state`, `list_team_files`, `list_team_photos`, `list_team_concerns` and `released_results` as `member1` contains no `@` other than in `member1@x.test`.
 - [ ] **Step 2: Run** `npx vitest run tests/sql/team-accounts-access.test.ts`. Expected: FAIL on the read tests (refused), pass on the refusal tests.
 - [ ] **Step 3: Recreate each object** in 0062 as the table says.
 - [ ] **Step 4: Run** the file, then `npx vitest run tests/sql`. Expected: all pass, including every existing manager test.
