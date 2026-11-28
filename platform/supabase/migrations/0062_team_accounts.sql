@@ -500,9 +500,14 @@ begin
   if found then
    select number into other_no from teams where id=other.team_id;
    if other.team_id=p_team then raise exception 'This address already has an account on the team.' using errcode='22023'; end if;
+   -- Only staff learn where else an address is; a team manager cannot probe other teams or the staff list.
+   if not staff then raise exception 'This address cannot be added to the team.' using errcode='22023'; end if;
    raise exception 'This address is already on team %.',other_no using errcode='22023';
   end if;
-  if event_staff_address(p_event,addr) then raise exception 'This address is already event staff.' using errcode='22023'; end if;
+  if event_staff_address(p_event,addr) then
+   if not staff then raise exception 'This address cannot be added to the team.' using errcode='22023'; end if;
+   raise exception 'This address is already event staff.' using errcode='22023';
+  end if;
   if exists(select 1 from event_roles r left join auth.users u on u.id=r.user_id where r.event_id=p_event and r.team_id=p_team and r.role='team_manager' and r.coordinator
    and addr in (lower(btrim(r.email)),lower(btrim(u.email))))
   or exists(select 1 from invitations where event_id=p_event and team_id=p_team and role='team_manager' and coordinator and email=addr) then

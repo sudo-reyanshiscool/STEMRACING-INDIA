@@ -201,12 +201,24 @@ it('a team manager manages their own team’s members only',async()=>{
 
 it('saving checks the address like an import does',async()=>{
  await addAccount('ravi@x.test',w.team2);
- await expect(save('mgr1',w.team1,null,'Ravi','ravi@x.test')).rejects.toMatchObject({code:'22023',message:'This address is already on team 2.'});
- await expect(save('mgr1',w.team1,null,'V',EMAIL.judgeV)).rejects.toMatchObject({code:'22023',message:'This address is already event staff.'});
+ await expect(save('organiser',w.team1,null,'Ravi','ravi@x.test')).rejects.toMatchObject({code:'22023',message:'This address is already on team 2.'});
+ await expect(save('organiser',w.team1,null,'V',EMAIL.judgeV)).rejects.toMatchObject({code:'22023',message:'This address is already event staff.'});
  await invite('teacher@x.test',w.team1,true);
  await expect(save('organiser',w.team1,null,'T','teacher@x.test')).rejects.toMatchObject({code:'22023',message:'A coordinator cannot also be a student on the team.'});
  await expect(save('mgr1',w.team1,null,'X','nope')).rejects.toMatchObject(BAD);
  await expect(save('mgr1',w.team1,null,' ','x@x.test')).rejects.toMatchObject(BAD);
+});
+
+it('a team manager cannot probe addresses on other teams or among staff',async()=>{
+ const generic={code:'22023',message:'This address cannot be added to the team.'};
+ await addAccount('ravi@x.test',w.team2);
+ const mine=await addAccount('asha@x.test',w.team1);
+ for(const attempt of [()=>save('mgr1',w.team1,null,'Ravi','ravi@x.test'),()=>save('mgr1',w.team1,null,'V',EMAIL.judgeV),
+  ()=>save('mgr1',w.team1,mine,'Asha','ravi@x.test'),()=>save('mgr1',w.team1,mine,'Asha',EMAIL.chair)]){
+  const e=await attempt().then(()=>null,(err:any)=>err);
+  expect(e).toMatchObject(generic);
+  expect(JSON.stringify({message:e.message,detail:e.detail,hint:e.hint})).not.toMatch(/team 2|staff/);
+ }
 });
 
 it('correcting an address signs the old one out',async()=>{
