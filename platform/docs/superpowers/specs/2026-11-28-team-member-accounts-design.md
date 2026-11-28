@@ -26,7 +26,7 @@ The user's words, which this design follows:
 
 - **Full team access is one thing:** an `event_roles` row with role `team_manager` for that team. Several accounts
   can hold it for one team, and one account can hold it for several teams. Both already work in the database.
-- **Sixty-odd checks rely on it.** `manages_team(event, team)` and direct `role='team_manager'` tests guard results,
+- **Thirty-odd live checks rely on it.** `manages_team(event, team)` and direct `role='team_manager'` tests guard results,
   schedules, submissions, uploads, feedback, branding and passes.
 - **"Not a team manager" means staff.** `sees_all_teams` and seven places in the app treat any role other than
   `team_manager` as event staff. A new kind of role would count as staff wherever one of these was missed.
@@ -66,7 +66,8 @@ The user's words, which this design follows:
 - A student's email address shown to other students, other teams, spectators, or committed to this public
   repository.
 - Any screen that shows the hidden owner or the hidden administrator.
-- An existing team manager losing access or their pass because of this change.
+- An existing team manager losing access because of this change, or losing their ID card without being told how to
+  get the new one.
 
 ## Decisions made with the user
 
@@ -92,7 +93,7 @@ The user's words, which this design follows:
   "anything but a team manager is staff" tests would treat students as staff until found and changed. Postgres also
   refuses to use a new role value in the same transaction that adds it, and the installer runs every migration
   together.
-- **C. Members as team managers with a "limited" mark.** Quickest, but every one of the sixty checks grants full
+- **C. Members as team managers with a "limited" mark.** Quickest, but every one of those checks grants full
   access unless it is changed to look at the mark. One missed check gives a student full control.
 - **D. No accounts; put the schedule and results on the pass page.** Does not give identity for feedback, and the
   user asked for accounts.
@@ -117,8 +118,8 @@ The user's words, which this design follows:
 | Team manager | A `team_accounts` row **and** the existing `team_manager` role for that team | Full |
 | Coordinator | The existing `team_manager` role for each of her teams, marked `coordinator` | Full, across her teams |
 
-Full access stays exactly what it is today: holding `team_manager` for the team. Nothing about how that is checked
-changes. An existing team manager with no `team_accounts` row carries on unchanged, with the pass they have now.
+Full access stays exactly what it is today: holding `team_manager` for the team. The checks that grant it are not
+touched. An existing team manager with no `team_accounts` row carries on unchanged, with the pass they have now.
 
 ### Data
 
@@ -134,7 +135,13 @@ Migration `0062_team_accounts.sql` (the next free number when the work starts).
 - **`on_team(event, team)`**: true when the caller manages the team or has a signed-in `team_accounts` row for it
   and the event is active. This is the only way a member is recognised.
 - **`is_member(event)`** also answers yes for a signed-in team account, so the event appears in their list. Each of
-  its seven uses is checked as part of this work and gets a test.
+  its nine live uses (seven functions, and the `events_select` and `races_read` policies) is checked as part of this
+  work and gets a test.
+- **`effective_event_roles`** is recreated in the same migration. It unions `r.*` with a fixed list of columns, so
+  adding a column to `event_roles` without recreating it breaks `myRoles` for everyone, and the migration is
+  installed before the app.
+- **`claim_event_invitations`** carries the `coordinator` mark from the invitation to the role. `set_team_contact`
+  keeps creating unmarked manager invitations.
 
 ### What a member is let into
 
@@ -145,8 +152,8 @@ is and refuses members.
 | --- | --- | --- |
 | The event and their own team | See them | `events` and `teams` read policies |
 | Schedule | Read their team's published schedule | `my_schedule` |
-| Results, once released | Read what the team manager reads: standings row, scorecards and judges' feedback, overrides, penalties, inspection, race results | `released_results`; the "released and manages the team" policies in 0002, 0003, 0010, 0012, 0037 |
-| Submissions | See status, deadlines, late penalties, the files, the team's details and photos | `submission_overview`; reading team files, media details and photos |
+| Results, once released | Read what the team manager reads: standings row, scorecards and judges' feedback, penalties, inspection, race results | `released_results`; the "released and manages the team" policies in 0002, 0003, 0010, 0012, 0037 |
+| Submissions | See status, deadlines, late penalties, the files, the team's details and photos | `submission_state` (both its `manages_team` test and its direct role test); reading team files, media details and photos |
 | Feedback | Send a concern for their team, and read the team's concerns and the organisers' answers | `submit_team_concern`, `list_team_concerns` |
 | ID card | Open their own (next section) | new |
 
@@ -175,12 +182,20 @@ organisers. Only people on the team can send one, so this never names a hidden a
 
 ### ID cards
 
-- **A member or team manager with an account** holds the student pass for their entry on the team list. A team
-  manager in this position no longer gets the separate manager pass.
+- **A member or team manager with an account** holds the student pass for their entry on the team list.
+- **A team manager's old pass.** The separate manager pass is replaced at the moment their account is matched to
+  their entry on the team list, not before. Its recorded door checks move to the student pass, so Arrivals still
+  shows them. If the old pass was on a phone, that card stops and My ID card asks them to add the new one. A team
+  manager who is never matched (not on the team list, or not in a sheet) keeps the manager pass for good.
+  `pass_sync`, `pass_holder` and `pass_holders` change to follow these rules.
 - **Matching an account to a pass.** When accounts are imported, when the team list is saved, and when the account
   first signs in: if exactly one student pass on the team has the same name (ignoring case and spacing) and nobody
   else holds it, the account is tied to it. Otherwise it stays unmatched, and the team manager, the coordinator or
   an organiser picks the person on the Paddock Passes page.
+- **Keeping the match through a correction.** The submission page corrects a member with two saves: remove, then
+  add. Today a pass that is not on a phone and has no link out is deleted on the first save. A pass held by an
+  account is now kept for the same seven days as one on a phone, so the second save finds it. If the pass does go,
+  the account becomes unmatched and is matched again by name.
 - **My ID card**, a new page for everyone on a team. It shows the front of the card, and one button: **Add to this
   phone**. That makes a single-use link for the caller's own pass and opens the existing pass page (`/pass/`), so
   the card then works with no signal, exactly like a pass sent by the manager. If the card is already on a phone the
@@ -193,10 +208,15 @@ organisers. Only people on the team can send one, so this never names a hidden a
 - **The Paddock Passes page** shows, under each student, the account tied to them (address, signed in or not) with
   controls to add, correct, match or remove it.
 - **The coordinator's card.** One pass per event. Her name, typed once, and an optional portrait from her camera,
-  as team managers have today. Role "Coordinator". It lists her team numbers. The stream band is neutral and reads
-  "Coordinator", since her teams may sit in different streams. The back lists the next activities of all her teams,
-  each marked with its team number. Door check shows her as "Coordinator" with her team numbers, and Arrivals lists
-  coordinators in their own group.
+  as team managers have today. Role "Coordinator". The per-team manager passes she had are replaced when the mark
+  is set, and their door checks move across.
+  - **With one team** the card is the ordinary card for that team (foil number, team name, school, stream band),
+    with the role reading "Coordinator".
+  - **With several teams** the school sits where the team name is (the first team's, with "and others" if they
+    differ). The foil number slot holds her team numbers at a smaller size, up to four, then "+2". The stream band
+    is neutral and reads "Coordinator", since her teams may sit in different streams.
+  - The back lists the next activities of all her teams, each marked with its team number.
+  - Door check shows her as "Coordinator" with her team numbers, and Arrivals lists coordinators in their own group.
 - A coordinator or team manager who loses the team loses the card, as now. A removed account loses its hold on the
   pass at once.
 
@@ -208,14 +228,16 @@ a pointer to this one.
 **Organisers and the Chair: People page, new "Team accounts" section.**
 
 - Upload a CSV with four columns: `Team number`, `Name`, `Email`, `Role`. Role is `Member`, `Team manager` or
-  `Coordinator`; blank means Member. A coordinator has one row per team.
+  `Coordinator`. A coordinator has one row per team. A blank role means Member for a new address and "leave as it
+  is" for an address the team already has.
 - The page shows a preview before anything is saved: how many accounts will be added, changed and left alone, and
   every problem by row (unknown team number, an address that is not an address, the same address twice on a team,
   one student address on two teams, more than 12 students on a team, an address that already holds a staff role at
   the event). Nothing is saved while there are errors.
 - Uploading again is safe. The same team and address updates the name and role. A file never removes accounts that
   are missing from it.
-- Changing someone from Team manager to Member removes their full access; the preview says who.
+- Only a row that says `Member` outright takes full access away from a current team manager or coordinator, and
+  the preview names each person it would affect before anything is saved.
 - The same section lists accounts by team with their status (not signed in, signed in, ID card matched or not) and
   lets an organiser add, correct or remove one by hand.
 
@@ -236,18 +258,30 @@ a pointer to this one.
 
 ### Emails
 
-The import sends no email. A regional has about 300 students, and each one already receives a sign-in email the
-first time they sign in on a device. Sending 300 invitations on top would run into the mail limits for no gain.
-Organisers tell teams to sign in with their registered address; the existing Communications page can carry that
-message. Team manager and coordinator invitations appear in the People list as "not emailed", with the existing
-button to send one.
+The import sends no email. An invitation and a sign-in email are the same send (`send-invitation` calls
+`signInWithOtp`, as the login screen does), through one sender with one limit, and the Supabase project also hosts
+another application. A regional has about 300 students, each of whom needs one sign-in email per device. Sending
+300 invitations as well would double that for no gain. Organisers tell coordinators, through their usual channel,
+that students sign in with their registered address. Team manager and coordinator invitations appear in the People
+list as "not emailed", with the existing button to send one.
+
+Because every student needs one sign-in email, the limit matters on the day:
+
+- Before the first regional, the live limit on sign-in emails per hour is checked and raised if 300 in a morning
+  would not fit.
+- Students are asked to sign in and add their ID card in the week before, not at the door.
+- A pass sent by the team manager needs no sign-in and stays as the fallback at the door.
 
 ### Privacy and security
 
-- Student email addresses can be read by: organisers and the Chair of that event, the team manager and coordinator
-  of that team, and the student themself. Not by other members, other teams, judges, or platform spectators.
+- A member's email address can be read by: organisers and the Chair of that event, the team manager and coordinator
+  of that team, and the member themself. Not by other members, other teams, judges, or platform spectators.
+- A team manager's or coordinator's address is handled as a team manager's is today: it sits in `event_roles` and
+  `invitations`, where event staff and platform spectators can read it and the audit log records it. Team managers
+  are already students, so this is not a new exposure, and it is left as it is.
 - No function returns who created or changed an account.
-- The audit log records account changes by account id and team, without copying the address into the detail.
+- The audit log records changes to `team_accounts` by account id and team, without copying the address into the
+  detail.
 - Removing an account ends its access on the next request. Everything is removed with the team or the event.
 - Tests and fixtures use made-up addresses on `example.org`. No real address goes into the repository.
 - Members are refused by the database for everything outside the table above, so a hand-typed address or a direct
@@ -265,9 +299,11 @@ button to send one.
   - Claiming on first sign-in; an unverified address claims nothing; a removed account is refused at once; a
     corrected address moves access to the new address.
   - Import: each kind of bad row; a second upload changes nothing; a Team manager row grants full access; a
-    demotion removes it; a coordinator across two teams.
+    blank role leaves a current manager alone; the word Member removes it; a coordinator across two teams.
+  - `myRoles` still works for every existing role after the migration, before any new app code.
   - Passes: matching by name, the ambiguous case left unmatched, a hand match, the match surviving a corrected
-    team list, a linked team manager having one pass, a coordinator having one pass for two teams, a member making
+    team list (remove and add as two saves, with the pass not on a phone), a team manager's door checks surviving
+    the swap, a linked team manager having one pass, a coordinator having one pass for two teams, a member making
     a link for their own pass only.
   - No function output a member can call contains another person's email address.
 - **UI (jsdom).** A member's menu and home tiles; Submissions with no upload controls; My ID card in each state; the
@@ -307,7 +343,14 @@ Each step ends with something that works on its own.
 - Platform spectators do not see student email addresses.
 - An account is matched to its ID card by name automatically, and by hand when the names differ.
 - A member's ID card lives on the pass page after "Add to this phone"; the signed-in page shows only the front.
-- The coordinator's card has a neutral band reading "Coordinator" rather than a stream colour.
+- The coordinator's card: with one team it is that team's ordinary card; with several it shows her team numbers
+  small in the foil slot and a neutral band reading "Coordinator".
+- A team manager's old pass is swapped for their student pass when their account is matched, and they add the card
+  to their phone again once.
+- A blank role in the sheet never takes access away; only the word `Member` does.
+- Team managers' and coordinators' addresses stay visible to event staff and platform spectators, as they are today.
+  Only members' addresses get the tighter rule.
+- Students sign in before the event, and the sign-in email limit is checked before the first regional.
 - Existing team managers who are not in an uploaded sheet keep their access and their current pass.
 - The feature is on for every event, so the Test Event can be used to try it.
 
