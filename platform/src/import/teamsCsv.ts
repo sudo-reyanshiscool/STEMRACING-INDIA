@@ -4,16 +4,16 @@ import { validManagerEmail, MAX_IMPORT_TEAMS } from '../api/team-input';
 export const MAX_CSV_BYTES = 1024 * 1024;
 export interface CsvProblem { row: number; message: string }
 export interface TeamCsvPreview { teams: Array<NewTeam & {school:string}>; errors: CsvProblem[]; ignoredColumns: string[] }
-interface RecordRow { row: number; cells: string[] }
+export interface RecordRow { row: number; cells: string[] }
 
 /** Quoted commas, escaped quotes, CRLF and quoted line breaks are all kept as field content. */
-function records(text: string): RecordRow[] {
+export function records(text: string, maxRecords = MAX_IMPORT_TEAMS + 1, tooMany = 'Import at most 1000 teams at a time.'): RecordRow[] {
   const out: RecordRow[] = [];
   let cells: string[] = [], value = '', quoted = false, closed = false, line = 1, start = 1;
   const field = () => { cells.push(value); value = ''; closed = false; };
   const row = () => {
     field(); if (cells.some((c) => c.trim())) out.push({ row: start, cells }); cells = []; start = line + 1;
-    if (out.length > MAX_IMPORT_TEAMS + 1) throw new Error('Import at most 1000 teams at a time.');
+    if (out.length > maxRecords) throw new Error(tooMany);
   };
   text = text.replace(/^\uFEFF/, '');
   for (let i = 0; i < text.length; i++) {

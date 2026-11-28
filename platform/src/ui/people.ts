@@ -6,6 +6,7 @@ import { isPlausibleEmail, notFound } from './common';
 import { h } from './dom';
 import { judgeExemptionEditor } from './judge-exemptions';
 import { judgeAssignmentEditor } from './judge-assignments';
+import { teamAccountsSection } from './team-accounts';
 import { INVITABLE, PANEL_LABEL, ROLE_LABEL } from './labels';
 
 const PANELS = Object.keys(PANEL_LABEL) as Panel[];
@@ -211,6 +212,8 @@ export async function peopleScreen(ctx: Ctx, eventId: string): Promise<HTMLEleme
   });
 
   await refresh();
+  // Student addresses are shown to organisers and the Chair only (this screen is already limited to them).
+  const accountsSection = await teamAccountsSection(ctx, eventId, teams);
 
   return h('div', { class: 'stack stack--lg' },
     h('div', { class: 'stack' }, h('a', { class: 'back', href: `#/event/${encodeURIComponent(eventId)}` }, event.name), h('h1', null, 'People'),
@@ -222,5 +225,6 @@ export async function peopleScreen(ctx: Ctx, eventId: string): Promise<HTMLEleme
     h('section', { class: 'section' }, assignmentHolder),
     h('section', { class: 'section' }, peopleHolder),
     h('section', { class: 'section' }, inviteHolder),
+    accountsSection,
   );
 }

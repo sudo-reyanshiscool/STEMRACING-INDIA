@@ -26,3 +26,12 @@ it('saves organiser deadlines, shows team penalties and prevents team rule chang
  expect((await api.listPenalties(event.id))[0]).toMatchObject({teamId:team.id,points:10});
  await expect(api.saveSubmissionRules(event.id,2,[])).rejects.toMatchObject({code:'forbidden'});
 });
+it('does not tell a pure member to submit',async()=>{
+ const api=new MemoryApi();await api.signIn('owner@platform.invalid');const event=await api.createEvent({name:'Nationals'});await api.createTeam(event.id,{number:'001',name:'Apex'});
+ await api.importTeamAccounts(event.id,[{row:2,team:'001',name:'Asha',email:'asha@x.test',role:'member'}],false);
+ await api.signIn('asha@x.test');
+ const root=await submissionsScreen(makeCtx(api).ctx,event.id);
+ expect(root.textContent).toContain('See what your team has submitted, the deadlines and any late penalties.');
+ expect(root.textContent).not.toContain('Submit your portfolios');
+ expect(root.textContent).toContain('Your team manager or coordinator submits for the team.');
+});
