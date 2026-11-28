@@ -273,7 +273,7 @@ describe('hardening across the whole schema after 0004', () => {
       'is_conflicted', 'is_platform_owner', 'judge_can_score', 'judges_panel_any',
       'leads_panel_any', 'list_deleted_events', 'list_event_invitations', 'list_event_penalties',
       'list_event_people', 'list_team_concerns', 'list_team_files', 'list_team_photo_history',
-      'list_team_photos', 'my_schedule', 'organiser_identity_visible', 'owner_hide_mode',
+      'list_team_photos', 'my_schedule', 'my_team_memberships', 'on_team', 'organiser_identity_visible', 'owner_hide_mode',
       'pair_race_timing', 'pass_arrivals', 'pass_link', 'pass_pulse_key',
       'platform_access', 'platform_administrator', 'platform_manager', 'platform_spectator',
       'present_pass', 'publish_schedule', 'publish_show_screen', 'queue_bulk_photo_processing',
@@ -289,7 +289,7 @@ describe('hardening across the whole schema after 0004', () => {
       'set_manager_pass_name', 'set_organiser_visibility', 'set_owner_hide_mode', 'set_pass_portrait', 'set_pass_portrait',
       'set_team_contact', 'show_screen_link', 'snapshot_inputs', 'specification_visible',
       'submission_guide_state', 'submission_state', 'submit_inspection', 'submit_team_concern',
-      'team_branding_profile', 'team_passes', 'team_results_packet', 'upload_compulsory_asset',
+      'team_branding_profile', 'team_passes', 'team_results_packet', 'team_side', 'upload_compulsory_asset',
       'upload_corrected_team_photo', 'upload_team_file', 'upload_team_photo', 'withdraw_organiser_invitation',
       'withdraw_results',
     ]);

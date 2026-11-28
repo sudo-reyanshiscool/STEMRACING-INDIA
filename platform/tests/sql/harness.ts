@@ -15,6 +15,10 @@ export const ids = {
   outsider: '00000000-0000-4000-8000-000000000008',
   invitee: '00000000-0000-4000-8000-000000000009',
   unverified: '00000000-0000-4000-8000-00000000000a',
+  member1: '00000000-0000-4000-8000-00000000000c',
+  member1b: '00000000-0000-4000-8000-00000000000d',
+  member2: '00000000-0000-4000-8000-00000000000e',
+  coord: '00000000-0000-4000-8000-00000000000f',
 } as const;
 export type Who = keyof typeof ids;
 
@@ -22,6 +26,7 @@ export const EMAIL: Record<Who, string> = {
   admin: 'owner@x.test', organiser: 'organiser@x.test', chair: 'chair@x.test', judgeV: 'judgev@x.test', judgeD: 'judged@x.test',
   leadV: 'leadv@x.test', mgr1: 'mgr1@x.test', mgr2: 'mgr2@x.test', outsider: 'outsider@x.test',
   invitee: 'New.Judge@X.TEST', unverified: 'unverified@x.test',
+  member1: 'member1@x.test', member1b: 'member1b@x.test', member2: 'member2@x.test', coord: 'coord@x.test',
 };
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
