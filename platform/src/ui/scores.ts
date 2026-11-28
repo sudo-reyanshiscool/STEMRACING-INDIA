@@ -9,6 +9,7 @@ import { h } from './dom';
 import { PANEL_LABEL } from './labels';
 import { liveRefresh } from './live-refresh';
 import { routeHref } from './router';
+import { isStaff } from './staff';
 import { INDIA_TECHNICAL, summarise, type Inspection } from '../technical';
 
 export async function scoresScreen(ctx: Ctx, eventId: string): Promise<HTMLElement> {
@@ -16,7 +17,7 @@ export async function scoresScreen(ctx: Ctx, eventId: string): Promise<HTMLEleme
   if (!event || !session || !roles.length) return notFound('These scores are not available to your account.', '#/', 'All events');
   const staff = roles.some((r) => r.role === 'organiser' || r.role === 'chair');
   const lead = roles.some((r) => r.role === 'lead_judge');
-  if (!staff && !lead && !roles.some((r) => r.role !== 'team_manager') && !(event.resultsReleased && roles.some((r) => r.role === 'team_manager'))) {
+  if (!staff && !lead && !isStaff(roles) && !(event.resultsReleased && roles.some((r) => r.role === 'team_manager'))) {
     return notFound('These scores are not available to your account.', routeHref({ name: 'event', eventId }), event.name);
   }
   let alive = true, revision = 0, fingerprint = '';

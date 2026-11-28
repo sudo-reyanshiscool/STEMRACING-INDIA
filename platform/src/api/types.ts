@@ -1,3 +1,4 @@
+import type {TeamAccount,AccountImportRow,AccountImportResult} from './team-accounts';
 import type {TeamBrandingProfile,BrandingAssetFile} from './team-branding';
 import type {CompetitionLevel,EventBranding,NewEvent} from './event-branding';
 import type {NamedEventInput,EventNameInput,BatchRole,BatchOutcome} from './event-naming';
@@ -95,7 +96,7 @@ export interface PlatformAccess {
   organisers: Array<{userId: string; displayTitle?: string | null; name?: string; emailHidden?: boolean; contactRestricted?: boolean; identityRestricted?: boolean; email: string | null; scope: 'admin' | OrganiserScope; permanent: boolean}>;
   invitations: Array<{id: string; name?: string; identityRestricted?: boolean; email: string; scope: OrganiserScope; emailStatus: EmailStatus}>;
 }
-export type Role = 'organiser' | 'chair' | 'lead_judge' | 'judge' | 'scrutineer' | 'race_official' | 'team_manager' | 'spectator';
+export type Role = 'organiser' | 'chair' | 'lead_judge' | 'judge' | 'scrutineer' | 'race_official' | 'team_manager' | 'spectator' | 'team_member';
 export type Panel = PanelId;
 export interface Session { userId: string; email: string }
 export interface EventRow { competitionLevel?:CompetitionLevel; id: string; name: string; startsOn: string | null; ruleset: Ruleset; resultsReleased: boolean;
@@ -103,9 +104,9 @@ export interface EventRow { competitionLevel?:CompetitionLevel; id: string; name
   city?: string | null; season?: string | null; regionalNumber?: number | null; customName?: boolean }
 export interface TeamRow { id: string; eventId: string; number: string; name: string; school: string }
 export interface NewTeam { number: string; name: string; school?: string; managerEmail?: string }
-export interface RoleRow { name?: string; id: string; eventId: string; userId: string; role: Role; panel: Panel | null; teamId: string | null; email: string | null }
+export interface RoleRow { name?: string; id: string; eventId: string; userId: string; role: Role; panel: Panel | null; teamId: string | null; email: string | null; coordinator?: boolean }
 export type EmailStatus = 'not_sent' | 'sending' | 'sent' | 'failed';
-export interface InviteRow { name?: string; id: string; eventId: string; email: string; role: Role; panel: Panel | null; teamId: string | null; emailStatus?: EmailStatus; emailSentAt?: string | null; emailFailure?: 'provider' | 'rate_limit' | null }
+export interface InviteRow { name?: string; id: string; eventId: string; email: string; role: Role; panel: Panel | null; teamId: string | null; emailStatus?: EmailStatus; emailSentAt?: string | null; emailFailure?: 'provider' | 'rate_limit' | null; coordinator?: boolean }
 export interface CardRow { id: string; eventId: string; teamId: string; areaId: string; panel: Panel; judgeId: string; status: 'draft' | 'submitted'; reopenedCount: number; scores: Record<string, number>; comments: Record<string, string> }
 /** A judge's declared conflict of interest with a team. */
 export interface JudgeExemption { eventId: string; judgeId: string; teamId: string; reason: string }
@@ -269,6 +270,13 @@ export interface Api {
   setJudgeAssignment(eventId: string, userId: string, panel: Panel, teamIds: string[] | null): Promise<void>;
   setJudgeName(eventId: string, userId: string, name: string): Promise<void>;
   removeRole(roleId: string): Promise<void>;
+  /** Everyone on the team side: coordinators, team managers and students. Staff see every team; a team manager sees their own (pass the team). */
+  listTeamAccounts(eventId: string, teamId?: string): Promise<TeamAccount[]>;
+  /** Adds a student account (no accountId) or corrects one. Returns the account id. */
+  saveTeamAccount(eventId: string, teamId: string, input: { accountId?: string; name: string; email: string }): Promise<string>;
+  removeTeamAccount(accountId: string): Promise<void>;
+  /** Checks a sheet of accounts (dryRun) or applies it. A real run with any bad row rejects with an 'invalid' ApiError and writes nothing. Staff only. */
+  importTeamAccounts(eventId: string, rows: AccountImportRow[], dryRun: boolean): Promise<AccountImportResult>;
   removeInvitation(inviteId: string): Promise<void>;
   sendInvitation(inviteId: string): Promise<void>;
   queueReactionRaces(eventId: string): Promise<void>;

@@ -536,3 +536,36 @@ describe('server-backed compulsory media',()=>{
   await expect(api.deleteCompulsoryAsset('e','t','car_render_fl')).rejects.toMatchObject({code:'conflict'});
  });
 });
+
+describe('team accounts adapter', () => {
+  const answer = (c: Call): Res => {
+    if (c.name === 'effective_event_roles') return { data: [] };
+    if (c.name === 'platform_access') return { data: { kind: null } };
+    if (c.name === 'my_team_memberships') return { data: [{ teamId: 't1', name: 'Asha' }] };
+    if (c.name === 'list_team_accounts') return { data: [{ accountId: null, teamId: 't1', kind: 'coordinator', name: 'Coach', email: 'c@x.test', signedIn: true }] };
+    if (c.name === 'save_team_account') return { data: 'acc-1' };
+    if (c.name === 'import_team_accounts') return { data: { added: 1, changed: 0, unchanged: 0, demoted: [], errors: [] } };
+    return { data: null };
+  };
+  it('shows each membership as a team_member role beside the real roles', async () => {
+    const { api, calls } = fake(answer);
+    expect(await api.myRoles('e')).toEqual([{ id: 'member:e:t1', eventId: 'e', userId: 'me', email: 'me@x.test', role: 'team_member', panel: null, teamId: 't1', name: 'Asha' }]);
+    expect(calls.find((c) => c.name === 'my_team_memberships')).toMatchObject({ args: { p_event: 'e' } });
+  });
+  it('adds no member row for a platform spectator', async () => {
+    const { api } = fake((c) => (c.name === 'platform_access' ? { data: { kind: 'spectator' } } : answer(c)));
+    expect((await api.myRoles('e')).map((r) => r.role)).toEqual(['spectator']);
+  });
+  it('passes arguments through and keeps a 22023 message for the screen', async () => {
+    const { api, calls } = fake((c) => (c.name === 'import_team_accounts' ? { error: { message: 'the sheet has 1 row(s) with problems; nothing was imported', code: '22023' } } : answer(c)));
+    expect(await api.listTeamAccounts('e')).toEqual([expect.objectContaining({ kind: 'coordinator', accountId: null, passId: null })]);
+    expect(calls.find((c) => c.name === 'list_team_accounts')).toMatchObject({ args: { p_event: 'e', p_team: null } });
+    expect(await api.saveTeamAccount('e', 't1', { name: 'Asha', email: 'a@x.test' })).toBe('acc-1');
+    expect(calls.find((c) => c.name === 'save_team_account')).toMatchObject({ args: { p_event: 'e', p_team: 't1', p_account: null, p_name: 'Asha', p_email: 'a@x.test' } });
+    await api.removeTeamAccount('acc-1');
+    expect(calls.find((c) => c.name === 'remove_team_account')).toMatchObject({ args: { p_account: 'acc-1' } });
+    const failure = await api.importTeamAccounts('e', [], false).catch((e) => e);
+    expect(failure).toMatchObject({ code: 'invalid', message: 'the sheet has 1 row(s) with problems; nothing was imported' });
+    expect(calls.filter((c) => c.name === 'import_team_accounts')[0]).toMatchObject({ args: { p_event: 'e', p_rows: [], p_dry: false } });
+  });
+});

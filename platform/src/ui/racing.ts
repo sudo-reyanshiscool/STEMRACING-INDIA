@@ -9,12 +9,13 @@ import { notFound, tag } from './common';
 import type { Ctx } from './ctx';
 import { h } from './dom';
 import { liveRefresh } from './live-refresh';
+import { isStaff, teamOnly } from './staff';
 
 export async function racingScreen(ctx: Ctx, eventId: string): Promise<HTMLElement> {
   const [event, roles, teams] = await Promise.all([ctx.api.getEvent(eventId), ctx.api.myRoles(eventId), ctx.api.listTeams(eventId)]);
-  if (!event || !roles.length || (roles.every(r => r.role === 'team_manager') && !event.resultsReleased)) return notFound('Race control is not available to this account.');
+  if (!event || !roles.length || (teamOnly(roles) && !event.resultsReleased)) return notFound('Race control is not available to this account.');
   const canEdit = !event.resultsReleased && roles.some(r => ['organiser','chair','race_official'].includes(r.role));
-  const staff = roles.some(r=>r.role!=='team_manager');
+  const staff = isStaff(roles);
   let [races, setup, inspections] = await Promise.all([ctx.api.listRaces(eventId),staff?ctx.api.getRacingSetup(eventId):Promise.resolve(defaultRacingSetup()),staff?ctx.api.listInspections(eventId):Promise.resolve([])]);
   let selected: RaceHeat | null = null, dirty = false, alive = true;
   let captureNeedsFinish = false;

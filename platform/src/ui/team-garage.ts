@@ -4,7 +4,9 @@ import {FILE_KINDS} from '../api';
 import type {Ctx} from './ctx';
 import {h} from './dom';
 import {routeHref,type Route} from './router';
-export const managerOnly=(roles:RoleRow[])=>roles.length>0&&roles.every(r=>r.role==='team_manager');
+import {teamOnly,memberOnly} from './staff';
+/** On the team side and managing at least one team: what "all roles are team_manager" meant. A member who manages nothing is not one. */
+export const managerOnly=(roles:RoleRow[])=>teamOnly(roles)&&!memberOnly(roles);
 export const garageDate=(iso:string,timezone='Asia/Kolkata')=>new Date(iso).toLocaleString('en-IN',{timeZone:timezone,day:'numeric',month:'short',hour:'numeric',minute:'2-digit'})+(timezone==='Asia/Kolkata'?' IST':` ${timezone}`);
 export function garageHeader(kicker:string,title:string,copy:string) {
  return h('header',{class:'garage-page-head'},h('p',{class:'eyebrow'},kicker),h('h1',null,title),h('p',{class:'lead'},copy));

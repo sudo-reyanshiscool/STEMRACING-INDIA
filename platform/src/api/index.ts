@@ -12,6 +12,7 @@ export * from './result-mail';
 export * from './draw-lots';
 
 export * from './team-files';
+export * from './team-accounts';
 export * from './team-photos';
 export * from './sample-cutout';
 export * from './compulsory-assets';

@@ -9,9 +9,10 @@ import {
   toTeamRow, toTeamPhotoRow, toTeamPhotoHistoryRow,
 } from './mappers';
 import type { ResultMailState, ResultsPacket } from './result-mail';
-import type { Api, MfaEnrollResult, MfaFactor, MfaStatus, PlatformAccess, Session } from './types';
+import type { Api, MfaEnrollResult, MfaFactor, MfaStatus, PlatformAccess, RoleRow, Session } from './types';
 import { ApiError } from './types';
 import { blankReview } from './review';
+import type { AccountImportResult, TeamAccount } from './team-accounts';
 import {
   type CompulsoryAssetKey,
   type TeamColours,
@@ -379,12 +380,14 @@ export function createApiFromClient(sb: SupabaseClient<any, any, any>, options: 
       const s = await session();
       if (!s) return [];
       // Two independent questions, asked together rather than one after the other.
-      const [roles,access]=await Promise.all([
+      const [roles,access,memberships]=await Promise.all([
         pages<never>((a, b) => sb.rpc('effective_event_roles', {p_event: eventId}).order('id').range(a, b)).then(rows=>rows.map(toRoleRow)),
         guard(()=>sb.rpc('platform_access')).then(ok) as Promise<PlatformAccess>,
+        guard(()=>sb.rpc('my_team_memberships',{p_event:eventId})).then(ok) as Promise<Array<{teamId:string;name:string}> | null>,
       ]);
       if(access.kind==='spectator')return [{id:`spectator:${eventId}`,eventId,userId:s.userId,email:s.email,role:'spectator',panel:null,teamId:null}];
-      return roles;
+      // Students are not in event_roles; the app shows each membership as a client-side team_member role, as it does for spectators.
+      return [...roles,...(memberships??[]).map((m):RoleRow=>({id:`member:${eventId}:${m.teamId}`,eventId,userId:s.userId,email:s.email,role:'team_member',panel:null,teamId:m.teamId,name:m.name}))];
     },
     async listRoles(eventId) {
       if (!(await session())) return [];
@@ -416,6 +419,18 @@ export function createApiFromClient(sb: SupabaseClient<any, any, any>, options: 
     },
     async removeRole(roleId) {
       await removeById('event_roles', roleId);
+    },
+    // A 22023 from these functions carries a message written for the person (mapPgError keeps it as an 'invalid' ApiError).
+    async listTeamAccounts(eventId, teamId) {
+      if (!(await session())) return [];
+      return ((ok(await guard(() => sb.rpc('list_team_accounts', {p_event: eventId, p_team: teamId ?? null}))) ?? []) as Array<Omit<TeamAccount, 'passId'>>).map((a) => ({...a, passId: null}));
+    },
+    async saveTeamAccount(eventId, teamId, input) {
+      return ok(await guard(() => sb.rpc('save_team_account', {p_event: eventId, p_team: teamId, p_account: input.accountId ?? null, p_name: input.name, p_email: input.email}))) as string;
+    },
+    async removeTeamAccount(accountId) { ok(await guard(() => sb.rpc('remove_team_account', {p_account: accountId}))); },
+    async importTeamAccounts(eventId, rows, dryRun) {
+      return ok(await guard(() => sb.rpc('import_team_accounts', {p_event: eventId, p_rows: rows, p_dry: dryRun}))) as AccountImportResult;
     },
     sendInvitation,
     async removeInvitation(inviteId) {

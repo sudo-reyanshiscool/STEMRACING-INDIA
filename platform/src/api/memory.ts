@@ -2,6 +2,8 @@ import {assembleTeamBrandingProfile,type BrandingAssetFile} from './team-brandin
 import {validateEventLogos,type EventLogos,type NewEvent} from './event-branding';
 import {eventDisplayName,nextRegionalNumber,normaliseCity,normaliseSeason,SEASON_HINT,validateNamedEvent,MAX_BATCH_EVENTS,type NamedEventInput,type EventNameInput,type BatchRole,type BatchOutcome} from './event-naming';
 import {MemoryPasses} from './passes-memory';
+import {MemoryTeamAccounts} from './team-accounts-memory';
+import type {AccountImportRow,ManagerEntry} from './team-accounts';
 import type {CheckOptions,QueuedCheck} from './passes';
 import {SUBMISSION_GUIDE_VERSION,SUBMISSION_GUIDE_DURATION,type SubmissionGuideState} from './submission-guide';
 import {emptySchedule,validateSchedule,teamActivities,type ScheduleDoc,type ScheduleState} from '../scheduling';
@@ -523,6 +525,7 @@ export class MemoryApi implements Api {
     const e = email.trim().toLowerCase();
     if (!EMAIL.test(e)) throw new ApiError('invalid', 'Enter a valid email address');
     const userId = `user:${e}`;
+    this.teamAccounts.claim(e, userId);
     this.setSession({ userId, email: e });
     const factors = this.mfaFactors.get(userId) ?? [];
     const hasVerified = factors.some((f) => f.status === 'verified');
@@ -631,12 +634,39 @@ export class MemoryApi implements Api {
     const mine = this.invites.filter((i) => i.email === me.email && !this.deletedEvents.has(i.eventId));
     for (const i of mine) {
       const dupe = this.roles.some((r) => r.eventId === i.eventId && r.userId === me.userId && r.role === i.role && r.panel === i.panel && r.teamId === i.teamId);
-      if (!dupe) this.roles.push({ id: nid('role'), eventId: i.eventId, userId: me.userId, role: i.role, panel: i.panel, teamId: i.teamId, email: me.email, ...(i.name?{name:i.name}:{}) });
+      if (!dupe) this.roles.push({ id: nid('role'), eventId: i.eventId, userId: me.userId, role: i.role, panel: i.panel, teamId: i.teamId, email: me.email, ...(i.name?{name:i.name}:{}), ...(i.coordinator?{coordinator:true}:{}) });
     }
     for(const i of mine) if(i.name) this.roles.filter(r=>r.eventId===i.eventId && r.userId===me.userId).forEach(r=>{r.name=i.name;});
     this.invites = this.invites.filter((i) => !mine.includes(i));
     return mine.length+globals.length;
   }
+
+  // ---- team accounts. State and rules are in team-accounts-memory.ts; this says who is asking and holds the manager roles.
+  private teamAccounts = new MemoryTeamAccounts({
+    me: () => this.me,
+    staff: (e) => this.has(e, 'organiser', 'chair'),
+    manages: (e, t) => this.rolesOf(e).some((r) => r.role === 'team_manager' && r.teamId === t),
+    spectator: (e) => this.rolesOf(e).some((r) => r.role === 'spectator'),
+    active: (e) => !this.deletedEvents.has(e) && this.events.some((x) => x.id === e),
+    teams: (e) => this.teams.filter((t) => t.eventId === e).map((t) => ({ id: t.id, number: t.number })),
+    managers: (e) => {
+      const entry = (r: { teamId: string | null; email: string | null; name?: string; coordinator?: boolean }, signed: boolean): ManagerEntry => ({ teamId: r.teamId!, email: (r.email ?? '').trim().toLowerCase(), name: r.name ?? '', coordinator: !!r.coordinator, signed });
+      return [...this.roles.filter((r) => r.eventId === e && r.role === 'team_manager' && r.teamId).map((r) => entry(r, true)), ...this.invites.filter((i) => i.eventId === e && i.role === 'team_manager' && i.teamId).map((i) => entry(i, false))];
+    },
+    staffAddresses: (e) => [...this.roles.filter((r) => r.eventId === e && r.role !== 'team_manager').map((r) => r.email), ...this.invites.filter((i) => i.eventId === e && i.role !== 'team_manager').map((i) => i.email)],
+    setManager: (e, t, email, name, coordinator) => {
+      const same = (x: { eventId: string; teamId: string | null; role: Role; email: string | null }) => x.eventId === e && x.teamId === t && x.role === 'team_manager' && (x.email ?? '').toLowerCase() === email;
+      if (coordinator === null) { this.roles = this.roles.filter((r) => !same(r)); this.invites = this.invites.filter((i) => !same(i)); return; }
+      let held: Array<{ coordinator?: boolean }> = this.roles.filter(same);
+      if (!held.length) held = this.invites.filter(same);
+      if (!held.length) { const invite: InviteRow = { id: nid('invite'), eventId: e, teamId: t, email, name, role: 'team_manager', panel: null, emailStatus: 'not_sent' }; this.invites.push(invite); held = [invite]; }
+      for (const x of held) { if (coordinator) x.coordinator = true; else delete x.coordinator; }
+    },
+  });
+  listTeamAccounts(eventId: string, teamId?: string) { return this.teamAccounts.list(eventId, teamId); }
+  saveTeamAccount(eventId: string, teamId: string, input: { accountId?: string; name: string; email: string }) { return this.teamAccounts.save(eventId, teamId, input); }
+  removeTeamAccount(accountId: string) { return this.teamAccounts.remove(accountId); }
+  importTeamAccounts(eventId: string, rows: AccountImportRow[], dryRun: boolean) { return this.teamAccounts.import(eventId, rows, dryRun); }
 
   // ---- helpers
   private rolesOf(eventId: string): RoleRow[] {
@@ -680,7 +710,7 @@ export class MemoryApi implements Api {
 
   // ---- events
   async listEvents() {
-    return copy(this.events.filter((e) => !this.deletedEvents.has(e.id) && (e.resultsReleased || this.rolesOf(e.id).length > 0)));
+    return copy(this.events.filter((e) => !this.deletedEvents.has(e.id) && (e.resultsReleased || this.rolesOf(e.id).length > 0 || this.teamAccounts.memberRows(e.id).length > 0)));
   }
   /** Accounts that skip the submission guide video, as submission_guide_exemptions does in the database. */
   setGuideExemptions(emails: string[]): void {
@@ -813,7 +843,7 @@ export class MemoryApi implements Api {
   }
 
   // ---- roles and invitations
-  async myRoles(eventId: string) { return copy(this.rolesOf(eventId)); }
+  async myRoles(eventId: string) { return copy([...this.rolesOf(eventId), ...this.teamAccounts.memberRows(eventId)]); }
   async listRoles(eventId: string) {
     return copy((this.has(eventId, 'chair', 'organiser', 'spectator') ? this.roles.filter((r) => r.eventId === eventId) : this.rolesOf(eventId)).filter(r=>this.visibleIdentity(r.userId,r.email)));
   }
@@ -1053,6 +1083,7 @@ export class MemoryApi implements Api {
     this.overrides = this.overrides.filter((o) => o.teamId !== teamId);
     this.penalties = this.penalties.filter((p) => p.teamId !== teamId);
     this.teams = this.teams.filter((t) => t.id !== teamId);
+    this.teamAccounts.dropTeam(teamId);
     this.contacts.delete(teamId);this.awards=this.awards.filter(a=>a.teamId!==teamId);
     this.version += 1;
   }

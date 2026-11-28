@@ -1,4 +1,5 @@
 import {managerOnly} from './team-garage';
+import { isStaff } from './staff';
 import {spectatorOnly,SPECTATOR_PAGES} from './spectator';
 import { judgeOnly } from './judge-access';
 import type { EventRow, RoleRow } from '../api';
@@ -16,7 +17,7 @@ export function eventNav(event: EventRow, roles: RoleRow[], current: Route['name
   }
   const has = (...names: RoleRow['role'][]) => roles.some((r) => names.includes(r.role));
   const staff = has('organiser', 'chair');
-  const seesScores = roles.some(r => r.role !== 'team_manager') || (has('team_manager') && event.resultsReleased);
+  const seesScores = isStaff(roles) || (has('team_manager') && event.resultsReleased);
   const to = (name: string): Route => ({ name, eventId: event.id } as Route);
   /** Each page appears once, under the part of the event it belongs to. */
   const groups: Array<[string | null, Array<[string, Route] | false>]> = [

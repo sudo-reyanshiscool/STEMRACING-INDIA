@@ -4,6 +4,7 @@ import { PULSE_COLOUR_NAMES, PULSE_GLYPH_NAMES, pulseMark } from '../pass/card/s
 import type { Ctx } from './ctx';
 import { h } from './dom';
 import { routeHref } from './router';
+import { isStaff } from './staff';
 
 /**
  * The sync pulse reference: the shape and colour every genuine Paddock Pass at the event shows right now.
@@ -42,7 +43,7 @@ export async function clockOffset(ctx: Ctx): Promise<number> { return (await mea
 
 /** "Pass check" on the event page, for everyone with a staff role. Null for team managers and spectators, who do not get the key. */
 export function passCheckPanel(ctx: Ctx, eventId: string, roles: RoleRow[]): HTMLElement | null {
-  if (!roles.some((r) => r.role !== 'team_manager' && r.role !== 'spectator')) return null;
+  if (!roles.some((r) => r.role !== 'spectator' && isStaff([r]))) return null;
   const body = h('div', { class: 'pass-check__body' });
   const section = h('section', { class: 'card stack pass-check' },
     h('h2', null, 'Pass check'),
