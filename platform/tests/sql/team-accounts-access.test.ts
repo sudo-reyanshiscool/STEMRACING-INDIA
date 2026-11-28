@@ -195,6 +195,14 @@ describe('each read a member gets, for their own team only',()=>{
   expect(await sent('member2')).toEqual({'Named manager':'Priya Manager'});
  });
 
+ it('a sender who has left the team is a former team member',async()=>{
+  await concern('member1',w.team1,'From a student');await concern('mgr1',w.team1,'From the manager');
+  await db.query('delete from team_accounts where event_id=$1 and user_id=$2',[w.eventId,ids.member1]);
+  await db.query("delete from event_roles where event_id=$1 and user_id=$2 and role='team_manager'",[w.eventId,ids.mgr1]);
+  const sent=Object.fromEntries((await rows('organiser','select message,"sentBy" from list_team_concerns($1)',[w.eventId])).map(r=>[r.message,r.sentBy]));
+  expect(sent).toEqual({'From a student':'Former team member','From the manager':'Former team member'});
+ });
+
  it('deleted and restored event: the schedule stops and comes back',async()=>{
   await schedule();
   await as(db,'organiser',q=>q("select delete_event($1,'Test event')",[w.eventId]));

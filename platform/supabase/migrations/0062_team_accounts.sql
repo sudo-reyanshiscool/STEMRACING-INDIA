@@ -6,7 +6,7 @@ create table team_accounts (
  id uuid primary key default gen_random_uuid(),
  event_id uuid not null,
  team_id uuid not null,
- email text not null check(email=lower(btrim(email)) and email ~ '^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$'),
+ email text not null check(email=lower(btrim(email)) and char_length(email)<=254 and email ~ '^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$'),
  name text not null check(name=btrim(name) and char_length(name) between 1 and 100),
  user_id uuid references auth.users(id) on delete set null,
  created_by uuid not null default auth.uid(),
@@ -388,10 +388,251 @@ begin
   raise exception 'feedback unavailable' using errcode='42501';
  end if;
  return query select c.id,c.event_id,c.team_id,c.panel,c.message,c.status,c.response,c.created_at,
-  coalesce((select a.name from team_accounts a where a.event_id=c.event_id and a.team_id=c.team_id and a.user_id=c.submitted_by),
+  coalesce((select a.name from team_accounts a where a.event_id=c.event_id and a.team_id=c.team_id and a.user_id=c.submitted_by limit 1),
    (select nullif(btrim(r.display_name),'') from event_roles r where r.event_id=c.event_id and r.team_id=c.team_id and r.user_id=c.submitted_by and r.role='team_manager' limit 1),
-   'Team manager')
+   case when exists(select 1 from event_roles r where r.event_id=c.event_id and r.team_id=c.team_id and r.user_id=c.submitted_by and r.role='team_manager') then 'Team manager' else 'Former team member' end)
  from team_concerns c where c.event_id=p_event and (is_chair_or_organiser(p_event) or platform_spectator() or on_team(p_event,c.team_id));
 end $$;
 revoke execute on function list_team_concerns(uuid),submit_team_concern(uuid,uuid,judging_panel,text),resolve_team_concern(uuid,uuid,text) from public,anon,authenticated;
 grant execute on function list_team_concerns(uuid),submit_team_concern(uuid,uuid,judging_panel,text),resolve_team_concern(uuid,uuid,text) to authenticated;
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- Managing team accounts. Organisers and the Chair manage every team's accounts and import them from a sheet; a team
+-- manager manages their own team's members but not the head student's (manager) account. A team manager or
+-- coordinator is held as a team_manager role, or an invitation until the address signs in verified; an address that
+-- has already signed in is given the role at once. Audit rows name the team, never an address.
+
+-- Staff for accounts: the event's organisers and Chair. A platform spectator reads, so never manages accounts.
+create function team_accounts_staff(ev uuid) returns boolean language sql stable security definer set search_path = public, pg_temp as $$
+ select is_chair_or_organiser(ev) and not platform_spectator()
+$$;
+-- The address holds, or is invited to, team_manager for the team (with or without the coordinator mark).
+create function holds_team_manager(ev uuid,t uuid,addr text) returns boolean language sql stable security definer set search_path = public, pg_temp as $$
+ select exists(select 1 from event_roles r left join auth.users u on u.id=r.user_id where r.event_id=ev and r.team_id=t and r.role='team_manager'
+  and addr in (lower(btrim(r.email)),lower(btrim(u.email))))
+ or exists(select 1 from invitations where event_id=ev and team_id=t and role='team_manager' and email=addr)
+$$;
+-- The address holds, or is invited to, a role other than team_manager at the event.
+create function event_staff_address(ev uuid,addr text) returns boolean language sql stable security definer set search_path = public, pg_temp as $$
+ select exists(select 1 from event_roles r left join auth.users u on u.id=r.user_id where r.event_id=ev and r.role<>'team_manager'
+  and addr in (lower(btrim(r.email)),lower(btrim(u.email))))
+ or exists(select 1 from invitations where event_id=ev and role<>'team_manager' and email=addr)
+$$;
+-- Give the address team_manager for the team, marked or not: its role if it has one, a role if it has signed in, else an invitation.
+create function ensure_team_manager(ev uuid,t uuid,addr text,nm text,mark boolean) returns void language plpgsql security definer set search_path = public, pg_temp as $$
+declare uid uuid;
+begin
+ update event_roles r set coordinator=mark from auth.users u where u.id=r.user_id and r.event_id=ev and r.team_id=t and r.role='team_manager'
+  and addr in (lower(btrim(r.email)),lower(btrim(u.email))) and r.coordinator<>mark;
+ if not exists(select 1 from event_roles r left join auth.users u on u.id=r.user_id where r.event_id=ev and r.team_id=t and r.role='team_manager'
+  and addr in (lower(btrim(r.email)),lower(btrim(u.email)))) then
+  select id into uid from auth.users where lower(btrim(email))=addr and email_confirmed_at is not null order by id limit 1;
+  if uid is null then
+   insert into invitations(event_id,email,role,team_id,display_name,coordinator) values(ev,addr,'team_manager',t,nm,mark)
+    on conflict(event_id,email,role,panel,team_id) do update set coordinator=excluded.coordinator where invitations.coordinator<>excluded.coordinator;
+   return;
+  end if;
+  insert into event_roles(event_id,user_id,role,team_id,email,display_name,coordinator) values(ev,uid,'team_manager',t,addr,nm,mark)
+   on conflict(event_id,user_id,role,panel,team_id) do update set coordinator=excluded.coordinator;
+ end if;
+ delete from invitations where event_id=ev and team_id=t and role='team_manager' and email=addr;
+end $$;
+-- Take team_manager for the team away from the address: its role and any invitation.
+create function drop_team_manager(ev uuid,t uuid,addr text) returns void language sql security definer set search_path = public, pg_temp as $$
+ delete from event_roles r where r.event_id=ev and r.team_id=t and r.role='team_manager'
+  and addr in (lower(btrim(r.email)),(select lower(btrim(u.email)) from auth.users u where u.id=r.user_id));
+ delete from invitations where event_id=ev and team_id=t and role='team_manager' and email=addr;
+$$;
+revoke execute on function team_accounts_staff(uuid),holds_team_manager(uuid,uuid,text),event_staff_address(uuid,text),
+ ensure_team_manager(uuid,uuid,text,text,boolean),drop_team_manager(uuid,uuid,text) from public,anon,authenticated;
+
+-- Everyone on the team side of one team (or of every team, for staff): coordinators, managers and members.
+create function list_team_accounts(p_event uuid,p_team uuid default null) returns jsonb
+language plpgsql stable security definer set search_path = public, pg_temp as $$
+begin
+ if not (team_accounts_staff(p_event) or (p_team is not null and manages_team(p_event,p_team) and not platform_spectator())) then
+  raise exception 'only event staff or the team''s manager can see its accounts' using errcode='42501';
+ end if;
+ return (with mgr as (
+   select distinct on (team_id,addr) * from (
+    select r.team_id,coalesce(lower(btrim(r.email)),lower(btrim(u.email))) addr,lower(btrim(u.email)) alt,r.display_name nm,r.coordinator mark,true signed
+     from event_roles r left join auth.users u on u.id=r.user_id where r.event_id=p_event and r.role='team_manager' and (p_team is null or r.team_id=p_team)
+    union all select i.team_id,i.email,i.email,i.display_name,i.coordinator,false from invitations i
+     where i.event_id=p_event and i.role='team_manager' and (p_team is null or i.team_id=p_team)) m
+   where addr is not null order by team_id,addr,signed desc),
+  acc as (select a.id,a.team_id,a.name,a.email,a.user_id is not null signed from team_accounts a where a.event_id=p_event and (p_team is null or a.team_id=p_team)),
+  people as (
+   select null::uuid id,m.team_id,'coordinator' kind,m.nm name,m.addr email,m.signed from mgr m where m.mark
+   union all select null,m.team_id,'manager',m.nm,m.addr,m.signed from mgr m
+    where not m.mark and not exists(select 1 from acc a where a.team_id=m.team_id and a.email in (m.addr,m.alt))
+   union all select a.id,a.team_id,case when exists(select 1 from mgr m where m.team_id=a.team_id and a.email in (m.addr,m.alt)) then 'manager' else 'member' end,
+    a.name,a.email,a.signed from acc a)
+  select coalesce(jsonb_agg(jsonb_build_object('accountId',p.id,'teamId',p.team_id,'kind',p.kind,'name',p.name,'email',p.email,'signedIn',p.signed)
+   order by case when t.number ~ '^[0-9]{1,9}$' then t.number::int end nulls last,t.number,t.id,
+    case p.kind when 'coordinator' then 0 when 'manager' then 1 else 2 end,lower(p.name),p.email),'[]'::jsonb)
+  from people p join teams t on t.id=p.team_id);
+end $$;
+
+-- Add (no account given) or correct one student account. A new address waits to be claimed by its own verified sign-in.
+create function save_team_account(p_event uuid,p_team uuid,p_account uuid,p_name text,p_email text) returns uuid
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare staff boolean; nm text:=btrim(coalesce(p_name,'')); addr text:=lower(btrim(coalesce(p_email,''))); old team_accounts; other team_accounts; other_no text; result uuid;
+begin
+ perform 1 from events where id=p_event for update;
+ staff:=team_accounts_staff(p_event);
+ if not exists(select 1 from teams where id=p_team and event_id=p_event) or not (staff or (manages_team(p_event,p_team) and not platform_spectator())) then
+  raise exception 'only event staff or the team''s manager can change its accounts' using errcode='42501';
+ end if;
+ if p_account is not null then
+  select * into old from team_accounts where id=p_account and event_id=p_event and team_id=p_team for update;
+  if not found then raise exception 'only event staff or the team''s manager can change its accounts' using errcode='42501'; end if;
+  if not staff and holds_team_manager(p_event,p_team,old.email) then
+   raise exception 'only event staff can change the team manager''s account' using errcode='42501';
+  end if;
+ end if;
+ if char_length(nm) not between 1 and 100 then raise exception 'enter a name of up to 100 characters' using errcode='22023'; end if;
+ if char_length(addr)>254 or addr !~ '^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$' then raise exception 'enter a valid email address' using errcode='22023'; end if;
+ if old.id is null and (select count(*) from team_accounts where event_id=p_event and team_id=p_team)>=12 then
+  raise exception 'a team has at most 12 student accounts' using errcode='22023';
+ end if;
+ if old.id is null or old.email<>addr then
+  select * into other from team_accounts where event_id=p_event and email=addr;
+  if found then
+   select number into other_no from teams where id=other.team_id;
+   if other.team_id=p_team then raise exception 'This address already has an account on the team.' using errcode='22023'; end if;
+   raise exception 'This address is already on team %.',other_no using errcode='22023';
+  end if;
+  if event_staff_address(p_event,addr) then raise exception 'This address is already event staff.' using errcode='22023'; end if;
+  if exists(select 1 from event_roles r left join auth.users u on u.id=r.user_id where r.event_id=p_event and r.team_id=p_team and r.role='team_manager' and r.coordinator
+   and addr in (lower(btrim(r.email)),lower(btrim(u.email))))
+  or exists(select 1 from invitations where event_id=p_event and team_id=p_team and role='team_manager' and coordinator and email=addr) then
+   raise exception 'A coordinator cannot also be a student on the team.' using errcode='22023';
+  end if;
+ end if;
+ if old.id is null then
+  insert into team_accounts(event_id,team_id,email,name) values(p_event,p_team,addr,nm) returning id into result;
+  perform audit_write(p_event,'add','team_accounts',result::text,jsonb_build_object('team',p_team));
+  return result;
+ end if;
+ -- A new address signs the old one out until the new one claims the account.
+ update team_accounts set name=nm,email=addr,user_id=case when email=addr then user_id end where id=old.id;
+ -- Staff correcting the head student's address move their team_manager access with it.
+ if old.email<>addr and holds_team_manager(p_event,p_team,old.email) then
+  perform drop_team_manager(p_event,p_team,old.email);
+  perform ensure_team_manager(p_event,p_team,addr,nm,false);
+ end if;
+ perform audit_write(p_event,'change','team_accounts',old.id::text,jsonb_build_object('team',p_team));
+ return old.id;
+end $$;
+
+create function remove_team_account(p_account uuid) returns void
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare a team_accounts; staff boolean;
+begin
+ select * into a from team_accounts where id=p_account;
+ if found then
+  perform 1 from events where id=a.event_id for update;
+  select * into a from team_accounts where id=p_account for update;
+ end if;
+ if a.id is null or not (team_accounts_staff(a.event_id) or (manages_team(a.event_id,a.team_id) and not platform_spectator())) then
+  raise exception 'only event staff or the team''s manager can change its accounts' using errcode='42501';
+ end if;
+ staff:=team_accounts_staff(a.event_id);
+ if holds_team_manager(a.event_id,a.team_id,a.email) then
+  if not staff then raise exception 'only event staff can change the team manager''s account' using errcode='42501'; end if;
+  perform drop_team_manager(a.event_id,a.team_id,a.email);
+ end if;
+ delete from team_accounts where id=a.id;
+ perform audit_write(a.event_id,'remove','team_accounts',a.id::text,jsonb_build_object('team',a.team_id));
+end $$;
+
+-- Import a sheet of {row, team, name, email, role}. Every row is checked in one pass and every bad row reported; a dry
+-- run writes nothing, and a real run with any bad row raises and writes nothing. Rows already as stored are unchanged.
+create function import_team_accounts(p_event uuid,p_rows jsonb,p_dry boolean) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare v jsonb; result jsonb; item record; problems int;
+begin
+ perform 1 from events where id=p_event for update;
+ if not team_accounts_staff(p_event) then raise exception 'only event staff can import team accounts' using errcode='42501'; end if;
+ if p_rows is null or jsonb_typeof(p_rows)<>'array' then raise exception 'send the rows as a list' using errcode='22023'; end if;
+ if jsonb_array_length(p_rows)>2000 then raise exception 'import at most 2000 rows at once' using errcode='22023'; end if;
+ with src as (
+  select e.ord::int ord,
+   case when jsonb_typeof(e.x->'row')='number' and (e.x->>'row')::numeric between 0 and 1000000 then floor((e.x->>'row')::numeric)::int else e.ord::int end rn,
+   btrim(case when jsonb_typeof(e.x->'team') in ('string','number') then e.x->>'team' else '' end) team_text,
+   btrim(case when jsonb_typeof(e.x->'name')='string' then e.x->>'name' else '' end) name,
+   lower(btrim(case when jsonb_typeof(e.x->'email')='string' then e.x->>'email' else '' end)) addr,
+   lower(btrim(case when jsonb_typeof(e.x->'role')='string' then e.x->>'role' else '' end)) role
+  from jsonb_array_elements(p_rows) with ordinality e(x,ord)),
+ tm as (select distinct on (lower(btrim(number))) lower(btrim(number)) k,id,number from teams where event_id=p_event order by lower(btrim(number)),id),
+ a as (select s.*,tm.id team_id,tm.number team_no,s.role<>'coordinator' student,
+   char_length(s.addr)<=254 and s.addr ~ '^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$' addr_ok,
+   s.role in ('','member','manager','coordinator') role_ok,char_length(s.name) between 1 and 100 name_ok
+  from src s left join tm on tm.k=lower(s.team_text)),
+ b as (select a.*,team_id is not null and addr_ok and role_ok and name_ok ok from a),
+ c as (select b.*,row_number() over (partition by ok,team_id,addr order by ord) dup_n,
+   first_value(team_id) over (partition by ok and student,addr order by ord) first_team,
+   first_value(team_no) over (partition by ok and student,addr order by ord) first_team_no
+  from b),
+ -- Who already holds team_manager, and who holds another role, matched on the role's address and its user's.
+ role_addr as (select r.team_id,r.role,r.coordinator,lower(btrim(m.addr)) addr from event_roles r left join auth.users u on u.id=r.user_id
+   cross join lateral (values(r.email),(u.email)) m(addr) where r.event_id=p_event and m.addr is not null),
+ mg as (select team_id,addr,bool_or(coordinator) marked,bool_or(not coordinator) unmarked from (
+   select team_id,addr,coordinator from role_addr where role='team_manager'
+   union all select team_id,email,coordinator from invitations where event_id=p_event and role='team_manager') m group by 1,2),
+ staff as (select addr from role_addr where role<>'team_manager' union select email from invitations where event_id=p_event and role<>'team_manager'),
+ d as (select c.*,ex.team_id ex_team,ex_t.number ex_team_no,ex.name ex_name,coalesce(mg.marked,false) marked,coalesce(mg.unmarked,false) unmarked,st.addr is not null is_staff,
+   case when c.team_id is null then format('Team %s is not in this event.',team_text)
+    when not addr_ok then 'Row has an address that is not an email address.'
+    when not role_ok then 'Row has a role that is not member, manager or coordinator.'
+    when not name_ok then 'Row needs a name of up to 100 characters.'
+    when dup_n>1 then format('This address appears twice for team %s.',team_no)
+    when student and first_team<>c.team_id then format('This address is already on team %s.',first_team_no)
+    when student and ex.team_id<>c.team_id then format('This address is already on team %s.',ex_t.number) end err1
+  from c left join team_accounts ex on ex.event_id=p_event and ex.email=c.addr left join teams ex_t on ex_t.id=ex.team_id
+  left join mg on mg.team_id=c.team_id and mg.addr=c.addr left join staff st on st.addr=c.addr),
+ -- Students a team would have: its accounts whose address is not in the file for it, and the file's good student rows.
+ kept as (select x.team_id,count(*) n from team_accounts x left join (select distinct team_id,addr from d where team_id is not null) f on f.team_id=x.team_id and f.addr=x.email
+   where x.event_id=p_event and f.addr is null group by 1),
+ e as (select d.*,count(*) filter (where err1 is null and student) over (partition by d.team_id) n_file from d),
+ f as (select e.*,coalesce(err1,
+   case when student and n_file+coalesce(k.n,0)>12 then format('Team %s would have more than 12 students.',team_no) end,
+   case when is_staff then 'This address is already event staff.' end,
+   case when (role='coordinator' and ex_team=e.team_id) or (role='' and marked) then 'A coordinator cannot also be a student on the team.' end) err
+  from e left join kept k on k.team_id=e.team_id),
+ g as (select f.*,
+   case when err is not null then null
+    when role='coordinator' then case when marked and not unmarked then 'unchanged' when marked or unmarked then 'changed' else 'added' end
+    when ex_team is distinct from team_id then 'added'
+    when ex_name=name and not (role='member' and (marked or unmarked)) and not (role='manager' and not (unmarked and not marked)) then 'unchanged'
+    else 'changed' end outcome,
+   err is null and role='member' and (marked or unmarked) demote
+  from f)
+ select jsonb_agg(jsonb_build_object('ord',ord,'rn',rn,'team_id',team_id,'team_no',team_no,'addr',addr,'name',name,'role',role,'err',err,'outcome',outcome,'demote',demote)) into v from g;
+ v:=coalesce(v,'[]');
+ select jsonb_build_object('added',count(*) filter (where outcome='added'),'changed',count(*) filter (where outcome='changed'),'unchanged',count(*) filter (where outcome='unchanged'),
+  'demoted',coalesce(jsonb_agg(jsonb_build_object('team',team_no,'name',name,'email',addr) order by rn,ord) filter (where demote),'[]'),
+  'errors',coalesce(jsonb_agg(jsonb_build_object('row',rn,'message',err) order by rn,ord) filter (where err is not null),'[]')) into result
+ from jsonb_to_recordset(v) r(ord int,rn int,team_no text,addr text,name text,err text,outcome text,demote boolean);
+ -- Anything but an explicit false is a dry run.
+ if p_dry is distinct from false then return result; end if;
+ problems:=jsonb_array_length(result->'errors');
+ if problems>0 then raise exception 'the sheet has % row(s) with problems; nothing was imported',problems using errcode='22023',detail=(result->'errors')::text; end if;
+ insert into team_accounts(event_id,team_id,email,name)
+  select p_event,team_id,addr,name from jsonb_to_recordset(v) r(team_id uuid,addr text,name text,role text,outcome text) where role<>'coordinator' and outcome<>'unchanged'
+  on conflict(event_id,team_id,email) do update set name=excluded.name where team_accounts.name<>excluded.name;
+ delete from event_roles r using jsonb_to_recordset(v) x(team_id uuid,addr text,demote boolean)
+  where x.demote and r.event_id=p_event and r.role='team_manager' and r.team_id=x.team_id
+  and x.addr in (lower(btrim(r.email)),(select lower(btrim(u.email)) from auth.users u where u.id=r.user_id));
+ delete from invitations i using jsonb_to_recordset(v) x(team_id uuid,addr text,demote boolean)
+  where x.demote and i.event_id=p_event and i.role='team_manager' and i.team_id=x.team_id and i.email=x.addr;
+ for item in select * from jsonb_to_recordset(v) r(team_id uuid,addr text,name text,role text,outcome text) where role in ('manager','coordinator') and outcome<>'unchanged' loop
+  perform ensure_team_manager(p_event,item.team_id,item.addr,item.name,item.role='coordinator');
+ end loop;
+ for item in select distinct team_id from jsonb_to_recordset(v) r(team_id uuid,outcome text) where outcome in ('added','changed') loop
+  perform audit_write(p_event,'import','team_accounts',item.team_id::text,jsonb_build_object('team',item.team_id));
+ end loop;
+ return result;
+end $$;
+revoke execute on function list_team_accounts(uuid,uuid),save_team_account(uuid,uuid,uuid,text,text),remove_team_account(uuid),import_team_accounts(uuid,jsonb,boolean) from public,anon,authenticated;
+grant execute on function list_team_accounts(uuid,uuid),save_team_account(uuid,uuid,uuid,text,text),remove_team_account(uuid),import_team_accounts(uuid,jsonb,boolean) to authenticated;

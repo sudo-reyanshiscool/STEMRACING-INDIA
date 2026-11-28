@@ -77,3 +77,24 @@ it('the mark is only for team managers',async()=>{
  await expect(db.query("insert into event_roles(event_id,user_id,role,panel,coordinator) values($1,$2,'judge','verbal',true)",[w.eventId,ids.coord]))
   .rejects.toThrow(/check constraint/);
 });
+
+it('an address longer than 254 characters is refused',async()=>{
+ await expect(addAccount(`${'a'.repeat(248)}@x.test`)).rejects.toThrow(/check constraint/);
+ await addAccount(`${'a'.repeat(247)}@x.test`);
+});
+
+it('a claim does not take over an account another user already holds',async()=>{
+ await addAccount(EMAIL.member1,w.team1,ids.member1b);
+ await call('member1','claim_invitations()');
+ expect((await db.query('select user_id from team_accounts where event_id=$1',[w.eventId])).rows).toEqual([{user_id:ids.member1b}]);
+});
+
+it('a claim skips accounts in a deleted event',async()=>{
+ await addAccount(EMAIL.member1);
+ await db.query('update events set deleted_at=now() where id=$1',[w.eventId]);
+ expect(await call('member1','claim_invitations()')).toBe(0);
+ expect((await db.query('select user_id from team_accounts where event_id=$1',[w.eventId])).rows).toEqual([{user_id:null}]);
+ await db.query('update events set deleted_at=null where id=$1',[w.eventId]);
+ expect(await call('member1','claim_invitations()')).toBe(1);
+ expect((await db.query('select user_id from team_accounts where event_id=$1',[w.eventId])).rows).toEqual([{user_id:ids.member1}]);
+});
