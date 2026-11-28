@@ -229,6 +229,12 @@ grant execute on function team_branding_profile(uuid,uuid) to authenticated;
 alter function team_branding_profile(uuid,uuid) set statement_timeout = '30s';
 
 -- Team photographs (0044, 0041): the read paths only.
+-- What is_member meant before team accounts (0035): holds a role at the event, or is a platform manager or spectator.
+-- Used where is_member opened another team's data, so a student alone does not get it; a real role keeps its access.
+create function holds_event_role(ev uuid) returns boolean language sql stable security definer set search_path = public, pg_temp as $$
+ select event_active(ev) and (platform_manager() or platform_spectator() or exists(select 1 from event_roles where event_id=ev and user_id=auth.uid()))
+$$;
+revoke execute on function holds_event_role(uuid) from public,anon,authenticated;
 create or replace function reads_team_photo(p_event uuid,p_team uuid) returns boolean
 language sql stable security definer set search_path = public, pg_temp as $$
  select auth.uid() is not null and event_active(p_event) and (is_chair_or_organiser(p_event) or platform_spectator() or on_team(p_event,p_team))
@@ -328,7 +334,7 @@ begin
     w := p.processed_width;
     h := p.processed_height;
   elsif p_which = 'approved' then
-    if not (is_chair_or_organiser(p_event) or platform_spectator() or on_team(p_event, p_team) or is_member(p_event) or event_released(p_event)) then
+    if not (is_chair_or_organiser(p_event) or platform_spectator() or on_team(p_event, p_team) or holds_event_role(p_event) or event_released(p_event)) then
       raise exception 'access denied' using errcode='42501';
     end if;
     if p.approved_content is null or p.approval_status <> 'approved' then

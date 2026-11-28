@@ -298,8 +298,8 @@ describe('every use of is_member answers a member as it answers their manager',(
    const ask=async(who:Who)=>{try{return {ok:(await as(db,who,q=>q(sql,params))).rows};}catch(e:any){return {code:e.code};}};
    const member=await ask('member1');expect(member,sql).toEqual(await ask('mgr1'));return member;
   };
-  await uploadPhoto(w.team2);
-  await db.query("update team_photos set approved_content=decode($3,'base64'),approval_status='approved' where event_id=$1 and team_id=$2",[w.eventId,w.team2,png]);
+  await uploadPhoto(w.team1);await uploadPhoto(w.team2);
+  await db.query("update team_photos set approved_content=decode($2,'base64'),approval_status='approved' where event_id=$1",[w.eventId,png]);
   await upload('mgr1',w.team1,{kind:'logo',...svg,name:'logo.svg'});await upload('mgr2',w.team2,{kind:'logo',...svg,name:'logo.svg'});
   await db.query("insert into race_heats(id,event_id,heat_number,label,phase,lane1_team,lane2_team,lane1_car,lane2_car,lane1_status,lane2_status,source) values(gen_random_uuid(),$1,1,'Run','reaction',$2,$3,'A','B','pending','pending','manual')",[w.eventId,w.team1,w.team2]);
   for(const released of [false,true]){
@@ -311,8 +311,15 @@ describe('every use of is_member answers a member as it answers their manager',(
    expect((await same('select inspection_scope($1) r')).ok).toHaveLength(1);
    expect((await same('select event_branding($1) r')).ok).toHaveLength(1);
    expect(teamsOf((await same('select * from list_team_files($1)')).ok??[])).toEqual([w.team1]);
-   // The approved cutout is the broadcast photograph: every member of the event may fetch it, managers included.
-   expect((await same("select download_team_photo($1,$2,'approved')->>'teamId' r",[w.eventId,w.team2])).ok).toEqual([{r:w.team2}]);
+   // The approved cutout: a manager (who holds an event role) may fetch any team's; a member only their own until release.
+   const cutout=(who:Who,team:string)=>call(who,"download_team_photo($1,$2,'approved')->>'teamId'",[w.eventId,team]);
+   expect(await cutout('mgr1',w.team2)).toBe(w.team2);
+   expect(await cutout('member1',w.team1)).toBe(w.team1);
+   if(released)expect(await cutout('member1',w.team2)).toBe(w.team2);
+   else await expect(cutout('member1',w.team2)).rejects.toMatchObject(DENIED);
+   // A member who also holds a real role at the event keeps that role's access.
+   expect(await helper('member1','holds_event_role($1)',[w.eventId])).toBe(false);
+   expect(await helper('mgr1','holds_event_role($1)',[w.eventId])).toBe(true);
    expect(await same('select pass_pulse_key($1) r')).toEqual(DENIED);
   }
   // reads_team_file's logo branch and reads_team_photo are not callable directly; ask them as each user.
@@ -321,6 +328,15 @@ describe('every use of is_member answers a member as it answers their manager',(
    expect(await helper(who,'reads_team_photo($1,$2)',[w.eventId,w.team2]),who).toBe(false);
   }
  });
+});
+
+it('a member who also holds a role at the event keeps that role’s access to other teams’ cutouts',async()=>{
+ await uploadPhoto(w.team2);
+ await db.query("update team_photos set approved_content=decode($2,'base64'),approval_status='approved' where event_id=$1",[w.eventId,png]);
+ const cutout=()=>call('member1',"download_team_photo($1,$2,'approved')->>'teamId'",[w.eventId,w.team2]);
+ await expect(cutout()).rejects.toMatchObject(DENIED);
+ await db.query("insert into event_roles(event_id,user_id,role,panel,team_id,email) values($1,$2,'judge','verbal',$3,$4)",[w.eventId,ids.member1,w.team2,EMAIL.member1]);
+ expect(await cutout()).toBe(w.team2);
 });
 
 it('no function hands a member someone else’s address',async()=>{
