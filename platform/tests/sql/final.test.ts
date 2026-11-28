@@ -259,7 +259,7 @@ describe('hardening across the whole schema after 0004', () => {
       expect(f.pub, `${f.proname} public`).toBe(false);
     }
     const anon = fns.rows.filter((f) => f.anon).map((f) => f.proname);
-    expect(anon).toEqual(['claim_pass', 'event_active', 'event_branding', 'event_released', 'has_role', 'ingest_denford', 'is_chair_or_organiser', 'is_member', 'judges_panel', 'leads_panel', 'manages_team', 'pass_card', 'pass_now', 'public_standings', 'sees_all_teams', 'show_screen_picture', 'show_screen_state']);
+    expect(anon).toEqual(['claim_pass', 'event_active', 'event_branding', 'event_released', 'has_role', 'ingest_denford', 'is_chair_or_organiser', 'is_member', 'judges_panel', 'leads_panel', 'manages_team', 'on_team', 'pass_card', 'pass_now', 'public_standings', 'sees_all_teams', 'show_screen_picture', 'show_screen_state']);
     const auth = fns.rows.filter((f) => f.auth && !f.anon).map((f) => f.proname);
     expect(auth).toEqual([
       'acknowledge_result_email_retry', 'apply_judge_draw', 'apply_team_number_draw', 'approve_team_photo',
@@ -273,7 +273,7 @@ describe('hardening across the whole schema after 0004', () => {
       'is_conflicted', 'is_platform_owner', 'judge_can_score', 'judges_panel_any',
       'leads_panel_any', 'list_deleted_events', 'list_event_invitations', 'list_event_penalties',
       'list_event_people', 'list_team_concerns', 'list_team_files', 'list_team_photo_history',
-      'list_team_photos', 'my_schedule', 'my_team_memberships', 'on_team', 'organiser_identity_visible', 'owner_hide_mode',
+      'list_team_photos', 'my_schedule', 'my_team_memberships', 'organiser_identity_visible', 'owner_hide_mode',
       'pair_race_timing', 'pass_arrivals', 'pass_link', 'pass_pulse_key',
       'platform_access', 'platform_administrator', 'platform_manager', 'platform_spectator',
       'present_pass', 'publish_schedule', 'publish_show_screen', 'queue_bulk_photo_processing',
