@@ -273,7 +273,7 @@ describe('Door check', () => {
   it('shows the sync pulse to compare passes against', async () => {
     const w = await asOrganiser();
     const root = await open(w);
-    expect(root.querySelector('.pass-ref svg')!.getAttribute('aria-label')).toMatch(/^Sync pulse: \w+ \w+$/);
+    expect(root.querySelector('.pass-ref svg')!.getAttribute('aria-label')).toMatch(/^Sync pulse: \w+ SR [\w ]+$/);
   });
 
   it('is only for organisers and the Chair', async () => {

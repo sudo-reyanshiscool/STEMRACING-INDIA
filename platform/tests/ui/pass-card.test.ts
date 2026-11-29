@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PassCardData } from '../../src/api/passes';
 import { createPassCard, nextActivities, validDates } from '../../src/pass/card/card';
@@ -304,5 +305,26 @@ describe('next activities', () => {
     expect(nextActivities(list, Date.parse('2026-12-12T03:10:00Z')).map((a) => a.title)).toEqual(['Scrutineering', 'Verbal presentation']);
     expect(nextActivities(list, Date.parse('2026-12-12T08:00:00Z')).map((a) => a.title)).toEqual(['Pit display']);
     expect(nextActivities(list, Date.parse('2026-12-12T10:00:00Z'))).toEqual([]);
+  });
+});
+
+describe('the pass card stylesheet', () => {
+  const css = readFileSync('src/pass/card/card.css', 'utf8');
+  const rule = (selector: string) => css.match(new RegExp(`^${selector.replace(/[.]/g, '\\.')} \\{([^}]*)\\}`, 'm'))?.[1] ?? '';
+
+  // Safari hides the far side of a face only when the face has a turn of its own. Without one on the front, an iPhone
+  // shows the front mirrored over the entry code once the card is turned over.
+  it('gives both faces a turn of their own, so the one facing away is hidden on an iPhone too', () => {
+    expect(rule('.pass-card__face')).toMatch(/(?<!-webkit-)backface-visibility: hidden/);
+    expect(rule('.pass-card__face')).toMatch(/-webkit-backface-visibility: hidden/);
+    expect(rule('.pass-card__face--front')).toMatch(/transform: rotateY\(0deg\)/);
+    expect(rule('.pass-card__face--back')).toMatch(/transform: rotateY\(180deg\)/);
+  });
+
+  // With that turn, Safari no longer cuts the front's foil and stream strip to the card's rounded corners by itself.
+  it('cuts the front to the same rounded corners as the card', () => {
+    const radius = rule('.pass-card__body').match(/border-radius: ([^;]+);/)?.[1];
+    expect(radius).toBeTruthy();
+    expect(rule('.pass-card__face--front')).toContain(`clip-path: inset(0 round ${radius})`);
   });
 });

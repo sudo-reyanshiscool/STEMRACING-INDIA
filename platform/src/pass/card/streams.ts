@@ -1,3 +1,5 @@
+import { TRACK_PATH } from './mask';
+
 /**
  * Flat flag colours for the stream band, in stream order (A, B, C…). They are chosen to be told apart across a room.
  * The stream's name is always written on the band as well, so nobody has to rely on colour alone.
@@ -19,20 +21,25 @@ export function streamColour(index: number | null | undefined): { fill: string; 
   return PALETTE[index % PALETTE.length];
 }
 
-/** The sync pulse: six shapes and six colours. Which pair shows is decided by the event's key and the clock. */
+/**
+ * The sync pulse: the STEM Racing track shape, six ways round, in six colours. Which pair shows is decided by the
+ * event's key and the clock.
+ */
 export const PULSE_COLOURS: readonly string[] = ['#FFFFFF', '#F2C230', '#4C8DF0', '#E5533D', '#3DBE7B', '#F08A24'];
 export const PULSE_COLOUR_NAMES: readonly string[] = ['white', 'yellow', 'blue', 'red', 'green', 'orange'];
-export const PULSE_GLYPH_NAMES: readonly string[] = ['chevron', 'diamond', 'ring', 'triangle', 'blocks', 'bar'];
-const GLYPHS: readonly string[] = [
-  '<path d="M4 20 16 6l12 14h-7l-5-6-5 6z"/>',
-  '<path d="M16 3 29 16 16 29 3 16z"/>',
-  '<circle cx="16" cy="16" r="11" fill="none" stroke="currentColor" stroke-width="5"/>',
-  '<path d="M16 4 29 27H3z"/>',
-  '<path d="M5 5h9v9H5zM18 18h9v9h-9zM18 5h9v9h-9z"/>',
-  '<path d="M3 12h26v8H3z"/>',
-];
+export const PULSE_GLYPH_NAMES: readonly string[] = ['SR upright', 'SR upside down', 'SR turned left', 'SR turned right', 'SR leaning left', 'SR tipped over'];
+/**
+ * The brand pack's five "STEM Racing Shapes" are the one outline turned: upright, upside down, a quarter turn each way
+ * and an eighth turn to the left. The sixth here is that last one upside down. Each entry is the turn in degrees, then
+ * how far the turned shape's middle lands from the outline's own middle (in the outline's units), so it can be centred.
+ */
+const TURNS: ReadonlyArray<readonly [number, number, number]> = [[0, 0, 0], [180, 0, 0], [-90, 0, 0], [90, 0, 0], [-45, 66.82, -61.92], [135, -66.82, 61.92]];
+/** The outline is 801.43 by 878.01. At this scale its widest turn is 30.1 across, inside the mark's 32 by 32 box. */
+const TRACK_MID = [400.715, 439.005] as const, FIT = 0.031;
+const GLYPHS: readonly string[] = TURNS.map(([turn, dx, dy]) =>
+  `<path transform="translate(${(16 - dx * FIT).toFixed(2)} ${(16 - dy * FIT).toFixed(2)}) rotate(${turn}) scale(${FIT}) translate(${-TRACK_MID[0]} ${-TRACK_MID[1]})" d="${TRACK_PATH}"/>`);
 
-/** The pulse mark as an inline SVG. The shapes are fixed strings from this file, never anything a person typed. */
+/** The pulse mark as an inline SVG. The shape is the fixed brand outline, never anything a person typed. */
 export function pulseMark(glyph: number, colour: number): SVGSVGElement {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   svg.setAttribute('viewBox', '0 0 32 32');
