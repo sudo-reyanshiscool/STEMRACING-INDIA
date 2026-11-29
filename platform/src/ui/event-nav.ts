@@ -32,6 +32,7 @@ export function eventNav(event: EventRow, roles: RoleRow[], current: Route['name
     ]],
     ['Teams', [
       staff && ['Teams', to('teams')],
+      onTeam && ['My ID card', to('my-pass')],
       onTeam && ['My Schedule', to('my-schedule')],
       (staff || has('team_manager')) && ['Paddock Passes', to('passes')],
       (staff || onTeam) && ['Submissions', to('submissions')],

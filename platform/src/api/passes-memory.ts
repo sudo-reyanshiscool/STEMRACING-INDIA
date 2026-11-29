@@ -1,7 +1,8 @@
 import { currentStep, importSecret, macFor, parsePassCode, toHex } from '../pass/code';
 import { teamActivities, type ScheduleDoc } from '../scheduling';
 import type { TeamMemberPortrait } from './compulsory-assets';
-import type { CheckOptions, DoorList, PassArrivals, PassCardData, PassCheckResult, PassHolder, PassStream, QueuedCheck, TeamPass, TeamPasses } from './passes';
+import type { CheckOptions, DoorList, MyPass, PassArrivals, PassCardData, PassCheckResult, PassHolder, PassStream, QueuedCheck, TeamPass, TeamPasses } from './passes';
+import type { StoredAccount } from './team-accounts';
 import { ApiError, type EventRow, type TeamRow } from './types';
 
 /** What the in-memory passes need to know about the rest of the in-memory backend. */
@@ -18,6 +19,15 @@ export interface PassHost {
   members(eventId: string, teamId: string): TeamMemberPortrait[];
   managers(eventId: string, teamId: string): string[];
   schedule(eventId: string): ScheduleDoc | null;
+  /** The signed-in person's address, lower case. */
+  email(): string | null;
+  /** The ids of an event's teams. */
+  teams(eventId: string): string[];
+  /** The address a user signed in with. */
+  emailOf(eventId: string, userId: string): string | null;
+  /** A team's student accounts, and one account by id. */
+  accounts(eventId: string, teamId: string): StoredAccount[];
+  account(accountId: string): StoredAccount | undefined;
 }
 
 interface Pass {
@@ -26,7 +36,11 @@ interface Pass {
   linkSentAt: string | null; claimedAt: string | null; created: number;
   /** When a student pass was first found without its member. Kept a week in case the member is being corrected. */
   orphanedAt: number | null;
+  /** The account this student pass belongs to. */
+  accountId: string | null;
 }
+/** A match made or removed by hand. It holds while the account keeps the name and address it had then. */
+interface Hand { passId: string | null; name: string; email: string }
 interface Check extends QueuedCheck { eventId: string }
 
 const forbidden = (message = 'Passes are for the team and event organisers') => new ApiError('forbidden', message);
@@ -45,6 +59,7 @@ export class MemoryPasses {
   private checks: Check[] = [];
   private pulse = new Map<string, string>();
   private seq = 0;
+  private hands = new Map<string, Hand>();
   constructor(private host: PassHost, private now: () => number = Date.now) {}
 
   private pulseKey(eventId: string): string {
@@ -97,35 +112,71 @@ export class MemoryPasses {
       const hit = orphans.find((p) => !!m.photoBase64 && p.sourceHash === hash) ?? orphans.find((p) => key !== '' && p.nameKey === key);
       if (hit) { hit.memberId = m.id; hit.nameKey = key; hit.sourceHash = hash; hit.orphanedAt = null; }
       else this.passes.push({ id: uuid(), eventId, teamId, kind: 'student', memberId: m.id, userId: null, holderName: '', nameKey: key, sourceHash: hash, portrait: null, portraitHash: null,
-        token: null, holder: null, presenter: null, linkSentAt: null, claimedAt: null, created: ++this.seq, orphanedAt: null });
+        token: null, holder: null, presenter: null, linkSentAt: null, claimedAt: null, created: ++this.seq, orphanedAt: null, accountId: null });
     }
     const managers = this.host.managers(eventId, teamId);
     for (const userId of managers) if (!mine().some((p) => p.kind === 'manager' && p.userId === userId))
       this.passes.push({ id: uuid(), eventId, teamId, kind: 'manager', memberId: null, userId, holderName: '', nameKey: '', sourceHash: '', portrait: null, portraitHash: null,
-        token: null, holder: null, presenter: null, linkSentAt: null, claimedAt: null, created: ++this.seq, orphanedAt: null });
+        token: null, holder: null, presenter: null, linkSentAt: null, claimedAt: null, created: ++this.seq, orphanedAt: null, accountId: null });
     // A pass whose member has gone is refused from now on. One that reached a phone, or has a link out, is kept a week.
     const now = this.now(), orphan = (p: Pass) => p.kind === 'student' && !live.has(p.memberId!);
     for (const p of mine()) if (orphan(p) && p.orphanedAt === null) p.orphanedAt = now;
     // A manager who is removed takes with them whatever they were showing on the team's behalf.
     if (mine().some((p) => p.kind === 'manager' && !managers.includes(p.userId!))) for (const p of mine()) if (p.kind === 'student') p.presenter = null;
+    this.match(eventId, teamId);
     const gone = new Set(mine().filter((p) => (p.kind === 'student'
       ? orphan(p) && ((p.holder === null && p.token === null) || now - p.orphanedAt! > ORPHAN_DAYS * 86_400_000) : opened && !managers.includes(p.userId!))).map((p) => p.id));
     this.passes = this.passes.filter((p) => !gone.has(p.id));
     this.checks = this.checks.filter((c) => !gone.has(c.passId));
+  }
+  /** The hand match still in force for an account, or undefined once its name or address has changed. */
+  private hand(a: StoredAccount): Hand | undefined {
+    const hand = this.hands.get(a.id);
+    return hand && hand.name === a.name && hand.email === a.email ? hand : undefined;
+  }
+  /** Matches students' accounts to their passes by name, ignoring case and spacing, where there is no doubt. A hand match or unmatch is left alone. */
+  private match(eventId: string, teamId: string): void {
+    const accounts = this.host.accounts(eventId, teamId);
+    const students = () => this.passes.filter((p) => p.eventId === eventId && p.teamId === teamId && p.kind === 'student');
+    for (const p of students()) {
+      const a = p.accountId ? accounts.find((x) => x.id === p.accountId) : undefined;
+      if (p.accountId && (!a || (!this.hand(a) && nameKey(a.name) !== p.nameKey))) p.accountId = null;
+    }
+    const held = (a: StoredAccount) => students().some((p) => p.accountId === a.id);
+    for (const p of students()) {
+      if (p.accountId || !p.nameKey) continue;
+      const sameAccounts = accounts.filter((a) => !held(a) && nameKey(a.name) === p.nameKey);
+      const samePasses = students().filter((q) => !q.accountId && q.nameKey === p.nameKey);
+      if (sameAccounts.length === 1 && samePasses.length === 1 && !this.hand(sameAccounts[0])) p.accountId = sameAccounts[0].id;
+    }
   }
   /** The database brings passes in line whenever a team's members or managers change. Here that happens on the way in. */
   private follow(eventId: string): void {
     for (const key of new Set(this.passes.filter((p) => p.eventId === eventId).map((p) => p.teamId))) if (this.host.team(eventId, key)) this.sync(eventId, key, false);
   }
 
+  private ownAccount(p: Pass): boolean {
+    const email = this.host.email();
+    return p.kind === 'student' && !!p.accountId && !!email && this.host.account(p.accountId)?.email === email;
+  }
+  /** The signed-in person's own: their manager pass, or the student pass their account is matched to. */
+  private mine(p: Pass): boolean { return p.kind === 'manager' ? p.userId === this.host.userId() : this.ownAccount(p); }
+  /** A team manager whose account is matched to their own place on the team list holds that student pass, not a manager pass. */
+  private superseded(p: Pass): boolean {
+    if (p.kind !== 'manager' || !p.userId) return false;
+    const email = this.host.emailOf(p.eventId, p.userId);
+    return !!email && this.passes.some((q) => q.eventId === p.eventId && q.teamId === p.teamId && q.kind === 'student' && !!q.accountId && this.host.account(q.accountId)?.email === email);
+  }
+
   async teamPasses(eventId: string, teamId: string): Promise<TeamPasses> {
     this.teamAccess(eventId, teamId); this.sync(eventId, teamId);
     const e = this.host.event(eventId)!, t = this.host.team(eventId, teamId)!, s = this.schedule(eventId, teamId), order = this.host.members(eventId, teamId).map((m) => m.id);
-    const rows = this.passes.filter((p) => p.eventId === eventId && p.teamId === teamId && this.holderOf(p))
+    const rows = this.passes.filter((p) => p.eventId === eventId && p.teamId === teamId && this.holderOf(p) && !this.superseded(p))
       .sort((a, b) => a.kind.localeCompare(b.kind) || order.indexOf(a.memberId ?? '') - order.indexOf(b.memberId ?? '') || a.created - b.created);
     const passes: TeamPass[] = rows.map((p) => { const h = this.holderOf(p)!; return { id: p.id, kind: p.kind, memberId: p.memberId, name: h.name, role: h.role,
       status: p.holder ? 'claimed' : p.token ? 'sent' : 'new', claimedAt: p.claimedAt, linkSentAt: p.linkSentAt, portrait: p.portrait,
-      portraitStale: p.kind === 'student' && (p.portrait === null || p.portraitHash !== p.sourceHash), sourceHash: p.kind === 'student' ? p.sourceHash : null, mine: p.kind === 'manager' && p.userId === this.host.userId() }; });
+      portraitStale: p.kind === 'student' && (p.portrait === null || p.portraitHash !== p.sourceHash), sourceHash: p.kind === 'student' ? p.sourceHash : null, mine: this.mine(p),
+      accountId: p.kind === 'student' ? p.accountId : null }; });
     return { now: this.now(), team: { id: t.id, number: t.number, name: t.name, school: t.school }, event: { id: e.id, name: e.name, startsOn: e.startsOn, days: s.days },
       stream: s.stream, activities: s.activities, timezone: s.timezone, pulseKey: this.pulseKey(eventId), passes };
   }
@@ -146,9 +197,58 @@ export class MemoryPasses {
   async passLink(passId: string): Promise<string> {
     const p = this.guard(passId);
     if (p.kind === 'manager' && p.userId !== this.host.userId() && !this.host.staff(p.eventId)) throw forbidden('A manager sends their own pass to their own phone');
+    return this.issue(p);
+  }
+  private issue(p: Pass): string {
     if (p.kind === 'manager' && !p.holderName) throw new ApiError('invalid', 'Add the manager’s name to the pass first');
     p.token = randomHex(32); p.holder = null; p.claimedAt = null; p.linkSentAt = new Date(this.now()).toISOString();
     return p.token;
+  }
+  /** The signed-in person's own cards: the student pass their account is matched to and, for a manager with none, their manager pass. */
+  async myPass(eventId: string): Promise<MyPass> {
+    const email = this.host.email();
+    if (!this.host.userId() || !email || !this.host.event(eventId)) return { state: 'none', passes: [] };
+    const own: Pass[] = [];
+    let unmatched = false, noList = false, onTeam = false;
+    for (const t of this.host.teams(eventId)) {
+      this.sync(eventId, t, false);
+      const accounts = this.host.accounts(eventId, t).filter((a) => a.email === email);
+      const manages = this.host.managers(eventId, t).includes(this.host.userId()!);
+      if (!accounts.length && !manages) continue;
+      onTeam = true;
+      const students = this.passes.filter((p) => p.eventId === eventId && p.teamId === t && p.kind === 'student' && this.ownAccount(p) && this.holderOf(p));
+      const manager = manages && !students.length ? this.passes.filter((p) => p.eventId === eventId && p.teamId === t && p.kind === 'manager' && p.userId === this.host.userId() && this.holderOf(p)) : [];
+      own.push(...students, ...manager);
+      if (!students.length && !manager.length) { if (this.host.members(eventId, t).length === 0) noList = true; else unmatched = true; }
+    }
+    const passes = own.map((p) => ({ ...this.card(p), status: (p.holder ? 'claimed' : p.token ? 'sent' : 'new') as 'new' | 'sent' | 'claimed', claimedAt: p.claimedAt }));
+    return { state: !onTeam ? 'none' : passes.length ? 'ready' : noList ? 'no-list' : unmatched ? 'unmatched' : 'none', passes };
+  }
+  async myPassLink(passId: string): Promise<string> {
+    const p = this.passes.find((x) => x.id === passId);
+    if (!p || !this.host.userId() || !this.holderOf(p) || !this.mine(p)) throw forbidden('This is not your pass');
+    return this.issue(p);
+  }
+  /** What an account is matched to, after bringing the team's passes in line. */
+  passOfAccount(eventId: string, teamId: string, accountId: string): string | null {
+    if (this.host.team(eventId, teamId)) this.sync(eventId, teamId, false);
+    return this.passes.find((p) => p.accountId === accountId)?.id ?? null;
+  }
+  async setTeamAccountPass(accountId: string, passId: string | null): Promise<void> {
+    const a = this.host.account(accountId);
+    if (!a) throw forbidden('only event staff or the team’s manager can change its accounts');
+    this.teamAccess(a.eventId, a.teamId);
+    this.sync(a.eventId, a.teamId, false);
+    const students = this.passes.filter((p) => p.eventId === a.eventId && p.teamId === a.teamId && p.kind === 'student');
+    const target = passId === null ? null : students.find((p) => p.id === passId);
+    if (passId !== null && !target) throw new ApiError('invalid', 'That pass is not on this team’s list.');
+    for (const p of students) if (p.accountId === accountId) p.accountId = null;
+    if (target) {
+      const other = target.accountId ? this.host.account(target.accountId) : undefined;
+      if (other) this.hands.set(other.id, { passId: null, name: other.name, email: other.email });
+      target.accountId = accountId;
+    }
+    this.hands.set(accountId, { passId, name: a.name, email: a.email });
   }
   async resetPass(passId: string): Promise<void> {
     const p = this.guard(passId);

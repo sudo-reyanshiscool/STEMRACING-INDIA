@@ -93,11 +93,19 @@ export class MemoryApi implements Api {
     members: (e, t) => this.compulsoryAssets.get(`${e}:${t}`)?.memberPortraits ?? [],
     managers: (e, t) => [...new Set(this.roles.filter((r) => r.eventId === e && r.role === 'team_manager' && r.teamId === t).map((r) => r.userId))],
     schedule: (e) => this.schedules.get(e)?.published ?? null,
+    email: () => this.me?.email ?? null,
+    teams: (e) => this.teams.filter((t) => t.eventId === e).map((t) => t.id),
+    emailOf: (e, u) => (this.roles.find((r) => r.eventId === e && r.userId === u && r.email)?.email ?? '').trim().toLowerCase() || null,
+    accounts: (e, t) => this.teamAccounts.forTeam(e, t),
+    account: (id) => this.teamAccounts.find(id),
   });
   teamPasses(eventId: string, teamId: string) { return this.passDesk.teamPasses(eventId, teamId); }
   setPassPortrait(passId: string, jpegBase64: string, sourceHash?: string | null) { return this.passDesk.setPassPortrait(passId, jpegBase64, sourceHash); }
   setManagerPassName(passId: string, name: string) { return this.passDesk.setManagerPassName(passId, name); }
   passLink(passId: string) { return this.passDesk.passLink(passId); }
+  myPass(eventId: string) { return this.passDesk.myPass(eventId); }
+  myPassLink(passId: string) { return this.passDesk.myPassLink(passId); }
+  setTeamAccountPass(accountId: string, passId: string | null) { return this.passDesk.setTeamAccountPass(accountId, passId); }
   resetPass(passId: string) { return this.passDesk.resetPass(passId); }
   presentPass(passId: string) { return this.passDesk.presentPass(passId); }
   checkPass(eventId: string, code: string, options?: CheckOptions) { return this.passDesk.checkPass(eventId, code, options); }
@@ -664,7 +672,10 @@ export class MemoryApi implements Api {
       for (const x of held) { if (coordinator) x.coordinator = true; else delete x.coordinator; }
     },
   });
-  listTeamAccounts(eventId: string, teamId?: string) { return this.teamAccounts.list(eventId, teamId); }
+  async listTeamAccounts(eventId: string, teamId?: string) {
+    const accounts = await this.teamAccounts.list(eventId, teamId);
+    return accounts.map((a) => ({ ...a, passId: a.accountId ? this.passDesk.passOfAccount(eventId, a.teamId, a.accountId) : null }));
+  }
   saveTeamAccount(eventId: string, teamId: string, input: { accountId?: string; name: string; email: string }) { return this.teamAccounts.save(eventId, teamId, input); }
   removeTeamAccount(accountId: string) { return this.teamAccounts.remove(accountId); }
   importTeamAccounts(eventId: string, rows: AccountImportRow[], dryRun: boolean) { return this.teamAccounts.import(eventId, rows, dryRun); }

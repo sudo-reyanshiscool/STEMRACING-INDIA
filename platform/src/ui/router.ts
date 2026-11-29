@@ -23,10 +23,11 @@ export type Route =
   | { name: 'team-feedback'; eventId: string }
   | { name: 'communications'; eventId: string }
   | { name: 'passes'; eventId: string }
+  | { name: 'my-pass'; eventId: string }
   | { name: 'door'; eventId: string };
 
 const HOME: Route = { name: 'home' };
-const SECTIONS = ['branding','schedule','my-schedule','submissions', 'team-files', 'media', 'team-feedback', 'teams', 'people', 'draw', 'communications', 'score', 'scores', 'moderate', 'rankings', 'results', 'racing', 'graphics', 'passes', 'door'] as const;
+const SECTIONS = ['branding','schedule','my-schedule','submissions', 'team-files', 'media', 'team-feedback', 'teams', 'people', 'draw', 'communications', 'score', 'scores', 'moderate', 'rankings', 'results', 'racing', 'graphics', 'passes', 'my-pass', 'door'] as const;
 
 export function parseHash(hash: string): Route {
   const parts = hash.replace(/^#\/?/, '').split('/');

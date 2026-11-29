@@ -40,6 +40,9 @@ export class MemoryTeamAccounts {
     return staff;
   }
 
+  /** The stored accounts of one team, and one account by id, for the passes that match them. */
+  forTeam(eventId: string, teamId: string): StoredAccount[] { return this.accounts.filter((a) => a.eventId === eventId && a.teamId === teamId); }
+  find(accountId: string): StoredAccount | undefined { return this.accounts.find((a) => a.id === accountId); }
   /** Signing in claims every account with that address. */
   claim(email: string, userId: string) { for (const a of this.accounts) if (a.email === email) a.userId = userId; }
   dropTeam(teamId: string) { this.accounts = this.accounts.filter((a) => a.teamId !== teamId); }

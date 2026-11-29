@@ -55,6 +55,7 @@ const SCREENS = {
   rankings: () => import('./ui/rankings'),
   results: () => import('./ui/results'),
   passes: () => import('./ui/passes'),
+  myPass: () => import('./ui/my-pass'),
   door: () => import('./ui/door'),
 };
 
@@ -296,6 +297,7 @@ async function screenFor(route: Route, ctx: Ctx): Promise<HTMLElement> {
     case 'moderate': return (await SCREENS.moderation()).moderationScreen(ctx, route.eventId);
     case 'rankings': return (await SCREENS.rankings()).rankingsScreen(ctx, route.eventId);
     case 'results': return (await SCREENS.results()).resultsScreen(ctx, route.eventId);
+    case 'my-pass': return (await SCREENS.myPass()).myPassScreen(ctx, route.eventId);
     case 'passes': return (await SCREENS.passes()).passesScreen(ctx, route.eventId);
     case 'door': return (await SCREENS.door()).doorScreen(ctx, route.eventId);
     default: return notFound('This screen is not built yet.', '#/', 'Back to events');

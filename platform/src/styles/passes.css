@@ -79,3 +79,8 @@
 .door-arrivals__list { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 14px; }
 .door-arrivals__list ul { margin: 4px 0 0; padding-left: 18px; }
 @media (max-width: 760px) { .door-grid { grid-template-columns: 1fr; } .door-result { min-height: 0; } }
+.passes-account { padding-top: 12px; border-top: 1px solid var(--rule); gap: 8px; }
+.passes-account__line { margin: 0; overflow-wrap: anywhere; }
+.passes-account__form { display: flex; flex-direction: column; gap: 12px; max-width: 520px; }
+.my-pass-page { width: 100%; max-width: 560px; margin-inline: auto; }
+.my-pass__card { --pass-card-width: min(72vw, 280px); display: flex; justify-content: center; }

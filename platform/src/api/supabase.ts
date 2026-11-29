@@ -13,6 +13,7 @@ import type { Api, MfaEnrollResult, MfaFactor, MfaStatus, PlatformAccess, RoleRo
 import { ApiError } from './types';
 import { blankReview } from './review';
 import type { AccountImportResult, TeamAccount } from './team-accounts';
+import type { MyPass, TeamPasses } from './passes';
 import {
   type CompulsoryAssetKey,
   type TeamColours,
@@ -423,12 +424,13 @@ export function createApiFromClient(sb: SupabaseClient<any, any, any>, options: 
     // A 22023 from these functions carries a message written for the person (mapPgError keeps it as an 'invalid' ApiError).
     async listTeamAccounts(eventId, teamId) {
       if (!(await session())) return [];
-      return ((ok(await guard(() => sb.rpc('list_team_accounts', {p_event: eventId, p_team: teamId ?? null}))) ?? []) as Array<Omit<TeamAccount, 'passId'>>).map((a) => ({...a, passId: null}));
+      return ((ok(await guard(() => sb.rpc('list_team_accounts', {p_event: eventId, p_team: teamId ?? null}))) ?? []) as Array<Omit<TeamAccount, 'passId'> & {passId?: string | null}>).map((a) => ({...a, passId: a.passId ?? null}));
     },
     async saveTeamAccount(eventId, teamId, input) {
       return ok(await guard(() => sb.rpc('save_team_account', {p_event: eventId, p_team: teamId, p_account: input.accountId ?? null, p_name: input.name, p_email: input.email}))) as string;
     },
     async removeTeamAccount(accountId) { ok(await guard(() => sb.rpc('remove_team_account', {p_account: accountId}))); },
+    async setTeamAccountPass(accountId, passId) { ok(await guard(() => sb.rpc('set_team_account_pass', {p_account: accountId, p_pass: passId}))); },
     async importTeamAccounts(eventId, rows, dryRun) {
       return ok(await guard(() => sb.rpc('import_team_accounts', {p_event: eventId, p_rows: rows, p_dry: dryRun}))) as AccountImportResult;
     },
@@ -815,9 +817,14 @@ export function createApiFromClient(sb: SupabaseClient<any, any, any>, options: 
     async deleteCompulsoryAsset(eventId,teamId,assetKey) {
       ok(await guard(()=>sb.rpc('delete_compulsory_asset',{p_event:eventId,p_team:teamId,p_kind:assetKey})));
     },
-    async teamPasses(eventId, teamId) { return ok(await guard(() => sb.rpc('team_passes', { p_event: eventId, p_team: teamId }))); },
+    async teamPasses(eventId, teamId) {
+      const got = ok(await guard(() => sb.rpc('team_passes', { p_event: eventId, p_team: teamId }))) as TeamPasses;
+      return { ...got, passes: got.passes.map((p) => ({ ...p, accountId: p.accountId ?? null })) };
+    },
     async setPassPortrait(passId, jpegBase64, sourceHash) { ok(await guard(() => sb.rpc('set_pass_portrait', { p_pass: passId, p_jpeg: jpegBase64, p_source: sourceHash ?? null }))); },
     async setManagerPassName(passId, name) { ok(await guard(() => sb.rpc('set_manager_pass_name', { p_pass: passId, p_name: name }))); },
+    async myPass(eventId) { return ok(await guard(() => sb.rpc('my_pass', { p_event: eventId }))) as MyPass; },
+    async myPassLink(passId) { return ok(await guard(() => sb.rpc('my_pass_link', { p_pass: passId }))) as string; },
     async passLink(passId) { return ok(await guard(() => sb.rpc('pass_link', { p_pass: passId }))) as string; },
     async resetPass(passId) { ok(await guard(() => sb.rpc('reset_pass', { p_pass: passId }))); },
     async presentPass(passId) { return ok(await guard(() => sb.rpc('present_pass', { p_pass: passId }))) as string; },

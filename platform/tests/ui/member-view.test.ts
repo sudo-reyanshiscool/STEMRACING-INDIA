@@ -33,18 +33,18 @@ const links = async (api: Awaited<ReturnType<typeof withMember>>['api'], evId: s
 describe('what a team member sees of an event', () => {
   it("a member's menu", async () => {
     const { api, ev } = await withMember();
-    expect(await links(api, ev.id)).toEqual(['Event', 'My Schedule', 'Submissions', 'Team feedback']);
+    expect(await links(api, ev.id)).toEqual(['Event', 'My ID card', 'My Schedule', 'Submissions', 'Team feedback']);
     await releaseResults(api, ev.id);
-    expect(await links(api, ev.id)).toEqual(['Event', 'My Schedule', 'Submissions', 'Team feedback', 'Scores', 'Race control', 'Results']);
+    expect(await links(api, ev.id)).toEqual(['Event', 'My ID card', 'My Schedule', 'Submissions', 'Team feedback', 'Scores', 'Race control', 'Results']);
   });
 
   it("a member's event home is the ordinary page with their tiles", async () => {
     const { api, ev } = await withMember();
     const { ctx } = makeCtx(api);
     const tiles = async () => [...(await eventHomeScreen(ctx, ev.id)).querySelectorAll('a.tile h3')].map((h) => text(h));
-    expect(await tiles()).toEqual(['My Schedule', 'Submissions', 'Team feedback']);
+    expect(await tiles()).toEqual(['My ID card', 'My Schedule', 'Submissions', 'Team feedback']);
     await releaseResults(api, ev.id);
-    expect(await tiles()).toEqual(['My Schedule', 'Scores', 'Race control', 'Submissions', 'Team feedback', 'Results']);
+    expect(await tiles()).toEqual(['My ID card', 'My Schedule', 'Scores', 'Race control', 'Submissions', 'Team feedback', 'Results']);
   });
 
   it('the events list does not promise a member a garage', async () => {

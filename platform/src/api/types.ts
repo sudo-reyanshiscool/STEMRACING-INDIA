@@ -196,6 +196,10 @@ export interface Api {
   setManagerPassName(passId: string, name: string): Promise<void>;
   /** A fresh single-use token for the student's link. Cancels any earlier link and the phone that held the pass. */
   passLink(passId: string): Promise<string>;
+  /** The signed-in person's own ID card(s) at the event. */
+  myPass(eventId: string): Promise<import('./passes').MyPass>;
+  /** A single-use link for the caller's own pass. It takes the pass off whichever phone held it. */
+  myPassLink(passId: string): Promise<string>;
   resetPass(passId: string): Promise<void>;
   /** A secret that lets this phone show the pass. */
   presentPass(passId: string): Promise<string>;
@@ -277,6 +281,8 @@ export interface Api {
   /** Adds a student account (no accountId) or corrects one. Returns the account id. */
   saveTeamAccount(eventId: string, teamId: string, input: { accountId?: string; name: string; email: string }): Promise<string>;
   removeTeamAccount(accountId: string): Promise<void>;
+  /** Matches an account to a student pass, or with null unmatches it. A hand match sticks until the account's name or address changes. */
+  setTeamAccountPass(accountId: string, passId: string | null): Promise<void>;
   /** Checks a sheet of accounts (dryRun) or applies it. A real run with any bad row rejects with an 'invalid' ApiError and writes nothing. Staff only. */
   importTeamAccounts(eventId: string, rows: AccountImportRow[], dryRun: boolean): Promise<AccountImportResult>;
   removeInvitation(inviteId: string): Promise<void>;

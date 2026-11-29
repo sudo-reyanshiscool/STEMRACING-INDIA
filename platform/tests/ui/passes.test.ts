@@ -208,3 +208,98 @@ describe('finding the pass pages', () => {
     expect(parseHash('#/event/e1/door')).toEqual({ name: 'door', eventId: 'e1' });
   });
 });
+
+describe('accounts on the Paddock Passes page', () => {
+  const ASHA = 'asha@x.test';
+  const accountLine = (root: Element) => text(root.querySelector('.passes-account__line')!);
+  const addAccount = async (root: Element, email: string) => {
+    button(root, 'Add account').click(); await settle();
+    (root.querySelector('.passes-account input[type="email"]') as HTMLInputElement).value = email;
+    button(root, 'Save account').click(); await settle();
+  };
+
+  it('shows a card with no account, and adds one that is matched to the card', async () => {
+    const w = await passWorld();
+    const root = await open(w);
+    await pick(root, 'Asha Rao');
+    expect(accountLine(root)).toBe('No account');
+    await addAccount(root, ASHA);
+    expect(accountLine(root)).toBe(`Account: ${ASHA} · Not signed in`);
+    expect(button(root, 'Add account')).toBeUndefined();
+    const list = await w.api.listTeamAccounts(w.ev.id, w.t1.id);
+    const asha = (await w.api.teamPasses(w.ev.id, w.t1.id)).passes.find((p) => p.name === 'Asha Rao')!;
+    expect(list.find((a) => a.email === ASHA)).toMatchObject({ name: 'Asha Rao', passId: asha.id });
+    expect(asha.accountId).toBe(list.find((a) => a.email === ASHA)!.accountId);
+  });
+
+  it('matches an unmatched account to a card, and unmatches it again', async () => {
+    const w = await passWorld();
+    await w.api.signIn(PASS_EMAILS.org);
+    const id = await w.api.saveTeamAccount(w.ev.id, w.t1.id, { name: 'Ashok R', email: ASHA });
+    await w.api.signIn(PASS_EMAILS.mgr);
+    const root = await open(w);
+    await pick(root, 'Asha Rao');
+    const select = root.querySelector('.passes-account select') as HTMLSelectElement;
+    expect([...select.options].map((o) => o.textContent)).toEqual(['Match to…', `Ashok R · ${ASHA}`]);
+    select.value = id; select.dispatchEvent(new Event('change')); await settle();
+    expect(accountLine(root)).toContain(ASHA);
+    button(root, 'Unmatch').click(); await settle();
+    expect(accountLine(root)).toBe('No account');
+    expect((await w.api.listTeamAccounts(w.ev.id, w.t1.id)).find((a) => a.accountId === id)!.passId).toBeNull();
+  });
+
+  it('shows a server refusal in the page’s status line instead of throwing', async () => {
+    const w = await passWorld();
+    const root = await open(w);
+    await pick(root, 'Asha Rao');
+    await addAccount(root, PASS_EMAILS.judge);
+    expect(text(root.querySelector('.passes-status')!)).toBe('This address cannot be added to the team.');
+    expect(accountLine(root)).toBe('No account');
+  });
+
+  it('corrects and removes a student’s account', async () => {
+    const w = await passWorld();
+    const root = await open(w);
+    await pick(root, 'Asha Rao');
+    await addAccount(root, ASHA);
+    button(root, 'Correct').click(); await settle();
+    (root.querySelector('.passes-account input[type="email"]') as HTMLInputElement).value = 'asha.r@x.test';
+    button(root, 'Save').click(); await settle();
+    expect(accountLine(root)).toContain('asha.r@x.test');
+    button(root, 'Remove').click(); await settle();
+    expect(accountLine(root)).toBe('No account');
+    expect(await w.api.listTeamAccounts(w.ev.id, w.t1.id)).toEqual(expect.not.arrayContaining([expect.objectContaining({ kind: 'member' })]));
+  });
+
+  it('gives a team manager no way to correct or remove a manager’s account, and gives staff both', async () => {
+    const w = await passWorld();
+    await w.api.signIn(PASS_EMAILS.org);
+    const id = await w.api.saveTeamAccount(w.ev.id, w.t1.id, { name: 'Dev Shah', email: PASS_EMAILS.mgr });
+    expect(id).toBeTruthy();
+    await w.api.signIn(PASS_EMAILS.mgr);
+    let root = await open(w);
+    await pick(root, 'Dev Shah');
+    expect(accountLine(root)).toBe(`Account: ${PASS_EMAILS.mgr} · Signed in`);
+    expect(button(root, 'Correct')).toBeUndefined();
+    expect(button(root, 'Remove')).toBeUndefined();
+    expect(button(root, 'Unmatch')).toBeTruthy();
+    leavers.splice(0).forEach((f) => f()); document.body.replaceChildren();
+    await w.api.signIn(PASS_EMAILS.org);
+    root = await open(w);
+    await pick(root, 'Dev Shah');
+    expect(button(root, 'Correct')).toBeTruthy();
+    expect(button(root, 'Remove')).toBeTruthy();
+  });
+
+  it('gives a student no Paddock Passes page, so their address stays with the team’s manager and staff', async () => {
+    const w = await passWorld();
+    await w.api.signIn(PASS_EMAILS.org);
+    await w.api.saveTeamAccount(w.ev.id, w.t1.id, { name: 'Asha Rao', email: ASHA });
+    await w.api.signIn(ASHA);
+    const { ctx } = makeCtx(w.api);
+    const root = await passesScreen(ctx, w.ev.id, { shader: false });
+    expect(root.getAttribute('aria-label')).toBe('Off the Track');
+    expect(text(root)).not.toContain(ASHA);
+  });
+});
+

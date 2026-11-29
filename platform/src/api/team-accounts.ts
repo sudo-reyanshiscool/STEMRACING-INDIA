@@ -6,7 +6,7 @@
 import { ApiError } from './types';
 
 export type AccountKind = 'member' | 'manager' | 'coordinator';
-/** accountId is null for a coordinator and for a team manager with no account row. passId stays null until passes carry members. */
+/** accountId is null for a coordinator and for a team manager with no account row. passId is the student pass the account is matched to. */
 export interface TeamAccount { accountId: string | null; teamId: string; kind: AccountKind; name: string; email: string; signedIn: boolean; passId: string | null }
 export interface AccountImportRow { row: number; team: string; name: string; email: string; role: '' | AccountKind }
 export interface AccountImportResult {

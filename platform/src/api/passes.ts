@@ -38,9 +38,18 @@ export interface TeamPass {
   portraitStale: boolean;
   /** A fingerprint of the member's submitted portrait as it was when the passes were read. Sent back with the small copy made from it. */
   sourceHash: string | null;
-  /** The signed-in manager's own pass. */
+  /** The signed-in person's own pass: a manager's own, or the student pass their account is matched to. */
   mine: boolean;
+  /** The team account matched to this student pass, or null. Always null for a manager pass. */
+  accountId: string | null;
 }
+/** One of the signed-in person's own passes, as My ID card shows it. */
+export type MyPassCard = PassCardData & { status: PassStatus; claimedAt: string | null };
+/**
+ * ready: there is a card. unmatched: the account is not matched to a name on the team list. no-list: the team has
+ * not submitted its member list. none: nothing on a team at this event.
+ */
+export interface MyPass { state: 'ready' | 'unmatched' | 'no-list' | 'none'; passes: MyPassCard[] }
 export interface TeamPasses {
   now: number;
   team: { id: string; number: string; name: string; school: string };

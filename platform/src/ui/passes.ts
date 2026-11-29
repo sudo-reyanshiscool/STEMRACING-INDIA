@@ -6,6 +6,7 @@ import { makePortrait } from '../pass/portrait';
 import { errorText, notFound } from './common';
 import type { Ctx } from './ctx';
 import { h } from './dom';
+import { passAccounts } from './pass-accounts';
 import { measureClock } from './pass-reference';
 import { routeHref } from './router';
 import { spectatorOnly } from './spectator';
@@ -54,13 +55,16 @@ export async function passesScreen(ctx: Ctx, eventId: string, deps: PassesDeps =
     try { return new Intl.DateTimeFormat('en-GB', { timeZone: data.timezone, hour: '2-digit', minute: '2-digit', hour12: false, ...(withDay ? { day: 'numeric', month: 'short' } : {}) }).format(new Date(iso)); }
     catch { return ''; }
   };
+  const refusal = (e: unknown) => (e instanceof ApiError && e.code === 'invalid' && e.message ? e.message : errorText(e));
   const act = async (label: string, work: () => Promise<void>) => {
     if (busy) return;
     busy = true; status.textContent = label; paintPanel();
     try { await work(); if (alive && status.textContent === label) status.textContent = ''; }
-    catch (e) { if (alive) status.textContent = errorText(e); }
+    catch (e) { if (alive) status.textContent = refusal(e); }
     finally { busy = false; if (alive) paintPanel(); }
   };
+
+  const accounts = passAccounts({ ctx, eventId, staff, teamId: () => teamId(), ask, act, busy: () => busy, repaint: () => paintPanel(), reload: () => load(false) });
 
   function choose(id: string, scroll = true): void {
     if (selected !== id) link = null;
@@ -115,6 +119,7 @@ export async function passesScreen(ctx: Ctx, eventId: string, deps: PassesDeps =
       parts.push(h('div', { class: 'actions' }, button('Send to phone', 'btn--primary', () => void send(pass)), button('Show this pass', 'btn--secondary', () => void show(pass)),
         pass.status !== 'new' ? button('Reset pass', 'btn--ghost', () => void reset(pass)) : null));
       if (link?.passId === pass.id) parts.push(sendPanel(pass, link.url));
+      parts.push(accounts.section(pass));
     } else {
       if (pass.mine || staff) {
         const name = h('input', { type: 'text', maxlength: '100', autocomplete: 'name', value: pass.name });
@@ -221,9 +226,9 @@ export async function passesScreen(ctx: Ctx, eventId: string, deps: PassesDeps =
 
   async function load(fresh: boolean): Promise<void> {
     const current = ++request;
-    if (fresh) { dropCards(); row.replaceChildren(); panel.hidden = true; data = null; selected = null; link = null; presenting.clear(); status.textContent = 'Loading passes…'; }
+    if (fresh) { accounts.clear(); dropCards(); row.replaceChildren(); panel.hidden = true; data = null; selected = null; link = null; presenting.clear(); status.textContent = 'Loading passes…'; }
     try {
-      const got = await ctx.api.teamPasses(eventId, teamId());
+      const [got] = await Promise.all([ctx.api.teamPasses(eventId, teamId()), accounts.load()]);
       if (!alive || current !== request) return;
       // The server's clock from one small round trip. The time stamped on the passes arrives late on a slow link.
       const measured = await measureClock(ctx);

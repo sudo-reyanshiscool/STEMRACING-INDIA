@@ -17,7 +17,7 @@ describe('eventHomeScreen', () => {
     expect(await tiles(EMAILS.chair)).toEqual(['Scheduling & Streams', 'Teams', 'Graphics', 'Media Assets', 'Team branding', 'People', 'Draw lots', 'Judge', 'Scores', 'Race control', 'Moderation', 'Rankings', 'Submissions', 'Team files', 'Paddock Passes', 'Door check', 'Team feedback', 'Results']);
     expect(await tiles(EMAILS.judge)).toEqual(['My scorecards', 'Scores', 'Results']);
     expect(await tiles(EMAILS.lead)).toEqual(['My scorecards', 'Scores', 'Moderation', 'Results']);
-    expect(await tiles(EMAILS.mgr)).toEqual(['My Schedule', 'Submissions', 'Team files', 'Team feedback', 'Results', 'Team branding', 'Paddock Passes']);
+    expect(await tiles(EMAILS.mgr)).toEqual(['My ID card', 'My Schedule', 'Submissions', 'Team files', 'Team feedback', 'Results', 'Team branding', 'Paddock Passes']);
   });
 
   it('shows anonymous visitors only the results tile for released events', async () => {

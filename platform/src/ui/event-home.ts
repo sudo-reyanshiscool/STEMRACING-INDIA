@@ -27,6 +27,7 @@ export async function eventHomeScreen(ctx: Ctx, eventId: string): Promise<HTMLEl
 
   const tiles: HTMLElement[] = [];
   const onTeam = teamIds(roles).length > 0;
+  if (onTeam) tiles.push(tile('My ID card', 'Your own Paddock Pass, to keep on your phone.', { name: 'my-pass', eventId }));
   if (memberOnly(roles)) tiles.push(tile('My Schedule', 'Your team\u2019s stream, judging sessions and racing appointments.', { name: 'my-schedule', eventId }));
   if(has('organiser','chair'))tiles.push(tile('Scheduling & Streams','Allocate streams, build the master timeline and publish team schedules.',{name:'schedule',eventId}));
   if (has('organiser', 'chair')) tiles.push(tile('Teams', 'Add and review the teams entered.', { name: 'teams', eventId }));
