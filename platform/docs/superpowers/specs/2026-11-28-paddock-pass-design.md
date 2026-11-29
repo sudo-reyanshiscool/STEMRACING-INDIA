@@ -166,7 +166,8 @@ One shared card module draws both the student's page and the manager's cards.
   neutral grey and reads "Stream to be announced".
 - The **sync pulse**: a shape and colour that every valid pass at the event shows at the same moment, changing
   every 8 seconds. It is derived from the time and a per-event key that only passes and event staff hold. A
-  screenshot or recording is out of step.
+  screenshot or recording is out of step. The shape is always the STEM Racing track shape, shown one of six ways round: the
+  brand pack's five (upright, upside down, a quarter turn each way, an eighth turn left) and the last of those upside down.
 - **The reference.** Everyone with a staff role at the event (organisers, Chair, judges, scrutineers, race
   officials) sees the current pulse on the event's home page under "Pass check", and organisers also see it large on
   Door check. The key is kept on the device once fetched, so the reference keeps running without signal for as long
