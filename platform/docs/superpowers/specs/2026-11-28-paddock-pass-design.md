@@ -38,7 +38,7 @@ The replacement has to do the two jobs the printed card did, and it should look 
 ## Non-goals
 
 - Passes for judges, officials and organisers. Not asked for in this round.
-- Student accounts, or any collection of student email addresses or phone numbers.
+- Student accounts, or any collection of student email addresses or phone numbers. Superseded: see 2026-11-28-team-member-accounts-design.md.
 - Native wallet passes (Apple Wallet, Google Wallet).
 - Access zones or per-door permissions. A pass says who someone is, not where they may go.
 - Replacing how portraits are submitted. The pass reuses the portraits teams already submit.
