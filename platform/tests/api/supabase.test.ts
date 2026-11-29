@@ -552,6 +552,28 @@ describe('team accounts adapter', () => {
     expect(await api.myRoles('e')).toEqual([{ id: 'member:e:t1', eventId: 'e', userId: 'me', email: 'me@x.test', role: 'team_member', panel: null, teamId: 't1', name: 'Asha' }]);
     expect(calls.find((c) => c.name === 'my_team_memberships')).toMatchObject({ args: { p_event: 'e' } });
   });
+  it('keeps the coordinator mark on her roles, and passes her card and the door’s coordinator fields through', async () => {
+    const card = { passId: 'p', kind: 'coordinator', name: 'Priya', role: 'Coordinator', team: { number: null, name: 'First School', school: '' }, teams: [{ id: 't1', number: '12', name: 'Twelve', school: 'First School' }], activities: [{ title: 'Racing', teamNumber: '12' }] };
+    const { api } = fake((c) => {
+      if (c.name === 'effective_event_roles') return { data: [{ id: 'r1', event_id: 'e', user_id: 'me', role: 'team_manager', panel: null, team_id: 't1', email: 'me@x.test', coordinator: true }] };
+      if (c.name === 'my_pass') return { data: { state: 'ready', passes: [{ ...card, status: 'new', claimedAt: null }] } };
+      if (c.name === 'team_passes') return { data: { passes: [{ id: 'p', kind: 'coordinator', accountId: undefined, mine: true }] } };
+      if (c.name === 'door_list') return { data: { passes: [{ id: 'p', kind: 'coordinator', team: { number: null, name: 'First School' }, teams: card.teams }] } };
+      if (c.name === 'check_pass') return { data: { result: 'genuine', holder: { kind: 'coordinator', team: { number: null, name: 'First School' }, teams: card.teams } } };
+      if (c.name === 'pass_arrivals') return { data: { day: '2026-12-12', total: 1, arrived: [], coordinators: [{ passId: 'p', teams: card.teams }] } };
+      return answer(c);
+    });
+    expect((await api.myRoles('e'))[0]).toMatchObject({ role: 'team_manager', coordinator: true });
+    expect((await api.myPass('e')).passes[0]).toEqual(expect.objectContaining({ kind: 'coordinator', teams: card.teams }));
+    expect((await api.teamPasses('e', 't1')).passes[0]).toMatchObject({ kind: 'coordinator', mine: true, accountId: null });
+    expect((await api.doorList('e')).passes[0].teams).toEqual(card.teams);
+    expect((await api.checkPass('e', 'code')).holder).toMatchObject({ kind: 'coordinator', teams: card.teams });
+    expect((await api.passArrivals('e')).coordinators).toHaveLength(1);
+  });
+  it('reads arrivals from a server that has no coordinators list yet as an empty one', async () => {
+    const { api } = fake((c) => (c.name === 'pass_arrivals' ? { data: { day: '2026-12-12', total: 0, arrived: [] } } : answer(c)));
+    expect((await api.passArrivals('e')).coordinators).toEqual([]);
+  });
   it('adds no member row for a platform spectator', async () => {
     const { api } = fake((c) => (c.name === 'platform_access' ? { data: { kind: 'spectator' } } : answer(c)));
     expect((await api.myRoles('e')).map((r) => r.role)).toEqual(['spectator']);

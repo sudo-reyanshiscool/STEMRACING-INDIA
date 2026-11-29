@@ -8,7 +8,7 @@ import type { Role } from '../api';
 import type { Ctx } from './ctx';
 import { notFound } from './common';
 import { h } from './dom';
-import { PANEL_LABEL, ROLE_LABEL } from './labels';
+import { PANEL_LABEL, roleLabel } from './labels';
 import { parseHash, routeHref, type Route } from './router';
 import { deleteEventControl } from './delete-event';
 import { renameEventControl } from './rename-event';
@@ -50,7 +50,7 @@ export async function eventHomeScreen(ctx: Ctx, eventId: string): Promise<HTMLEl
   if (!(memberOnly(roles) && !event.resultsReleased)) tiles.push(tile('Results', ctx.demo ? 'Explore the populated standings, awards and team PDFs.' : event.resultsReleased ? 'Results released.' : 'Not released yet.', { name: 'results', eventId }));
 
   if(spectatorOnly(roles)) {tiles.length=0;for(const [label,name] of SPECTATOR_PAGES.filter(([,name])=>name!=='event'))tiles.push(tile(label,`View ${label.toLowerCase()} without making changes.`,{name,eventId} as Route));}
-  const mine = [...new Set(roles.map((r) => (r.panel ? `${ROLE_LABEL[r.role]}: ${PANEL_LABEL[r.panel]}` : ROLE_LABEL[r.role])))];
+  const mine = [...new Set(roles.map((r) => (r.panel ? `${roleLabel(r)}: ${PANEL_LABEL[r.panel]}` : roleLabel(r))))];
   return h('div', { class: 'stack stack--lg' },
     h('header', { class: 'masthead' },
       h('a', { class: 'back', href: '#/' }, 'All events'),

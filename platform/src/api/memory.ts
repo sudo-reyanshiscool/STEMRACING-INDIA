@@ -92,6 +92,11 @@ export class MemoryApi implements Api {
     team: (e, t) => this.teams.find((x) => x.id === t && x.eventId === e),
     members: (e, t) => this.compulsoryAssets.get(`${e}:${t}`)?.memberPortraits ?? [],
     managers: (e, t) => [...new Set(this.roles.filter((r) => r.eventId === e && r.role === 'team_manager' && r.teamId === t).map((r) => r.userId))],
+    coordinators: (e) => {
+      const held = new Map<string, string[]>();
+      for (const r of this.roles) if (r.eventId === e && r.role === 'team_manager' && r.coordinator && r.teamId) held.set(r.userId, [...(held.get(r.userId) ?? []), r.teamId]);
+      return [...held].map(([userId, teamIds]) => ({ userId, teamIds }));
+    },
     schedule: (e) => this.schedules.get(e)?.published ?? null,
     email: () => this.me?.email ?? null,
     teams: (e) => this.teams.filter((t) => t.eventId === e).map((t) => t.id),

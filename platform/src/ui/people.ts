@@ -7,7 +7,7 @@ import { h } from './dom';
 import { judgeExemptionEditor } from './judge-exemptions';
 import { judgeAssignmentEditor } from './judge-assignments';
 import { teamAccountsSection } from './team-accounts';
-import { INVITABLE, PANEL_LABEL, ROLE_LABEL } from './labels';
+import { INVITABLE, PANEL_LABEL, ROLE_LABEL, roleLabel } from './labels';
 
 const PANELS = Object.keys(PANEL_LABEL) as Panel[];
 const isJudgeRole = (r: string) => r === 'judge' || r === 'lead_judge';
@@ -65,8 +65,8 @@ export async function peopleScreen(ctx: Ctx, eventId: string): Promise<HTMLEleme
     }
   };
 
-  const describe = (x: { role: Role; panel: Panel | null; teamId: string | null }) =>
-    [ROLE_LABEL[x.role], x.panel ? PANEL_LABEL[x.panel] : '', teamLabel(x.teamId) || (x.role === 'judge' ? 'Awaiting team assignment' : '')].filter(Boolean).join(' · ');
+  const describe = (x: { role: Role; panel: Panel | null; teamId: string | null; coordinator?: boolean }) =>
+    [roleLabel(x), x.panel ? PANEL_LABEL[x.panel] : '', teamLabel(x.teamId) || (x.role === 'judge' ? 'Awaiting team assignment' : '')].filter(Boolean).join(' · ');
 
   const refresh = async () => {
     const [allRoles, invites, exemptions] = await Promise.all([ctx.api.listRoles(eventId), ctx.api.listInvitations(eventId), ctx.api.listJudgeExemptions(eventId)]);

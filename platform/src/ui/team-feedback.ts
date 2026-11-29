@@ -1,5 +1,6 @@
 import {managerOnly,garageHeader} from './team-garage';
 import { memberOnly, teamIds } from './staff';
+import { teamPicker } from './team-picker';
 import type { Ctx } from './ctx';
 import type { Panel } from '../api';
 import { h } from './dom';
@@ -17,7 +18,10 @@ export async function teamFeedbackScreen(ctx: Ctx, eventId: string): Promise<HTM
   const alert = h('p', {role:'status', 'aria-live':'polite'});
   root.append(alert);
   if (managed.length) {
-    const team = h('select', {required:true, id:'concern-team'}, teams.filter(t => managed.includes(t.id)).map(t => h('option', {value:t.id}, `${t.number} · ${t.name}`)));
+    // Several teams: the shared picker, which opens on the team chosen on the last page. One team keeps its own control.
+    const own = teams.filter(t => managed.includes(t.id));
+    const picker = teamPicker(eventId, own, () => undefined);
+    const team = (picker.element?.querySelector('select') ?? h('select', {required:true, id:'concern-team'}, own.map(t => h('option', {value:t.id}, `${t.number} · ${t.name}`)))) as HTMLSelectElement;
     const panel = h('select', {required:true, id:'concern-panel'}, Object.entries(PANEL_LABEL).map(([id,label]) => h('option', {value:id}, label)));
     const message = h('textarea', {required:true, maxlength:4000, rows:5, id:'concern-message'});
     const submit = h('button', {type:'submit', class:'btn btn--primary'}, 'Send feedback');
@@ -26,7 +30,7 @@ export async function teamFeedbackScreen(ctx: Ctx, eventId: string): Promise<HTM
       submit.disabled=true; alert.textContent='Sending feedback…';
       try { await ctx.api.submitTeamConcern(eventId,team.value,panel.value as Panel,message.value); ctx.rerender(); }
       catch (err) { alert.textContent=errorText(err); submit.disabled=false; }
-    }}, h('h2',null,'Report a concern'),h('label',{class:'field',for:'concern-team'},h('span',{class:'field__label'},'Team'),team),
+    }}, h('h2',null,'Report a concern'),picker.element ?? h('label',{class:'field',for:'concern-team'},h('span',{class:'field__label'},'Team'),team),
     h('label',{class:'field',for:'concern-panel'},h('span',{class:'field__label'},'Judging panel'),panel),h('label',{class:'field',for:'concern-message'},h('span',{class:'field__label'},'What happened?'),message),
     h('p',{class:'muted'},memberOnly(roles)?'Your submission and the organiser response are visible to your team, organisers and the Chair.':'Your submission and the organiser response are visible to your team managers, organisers and the Chair.'),submit);
     message.addEventListener('input',()=>message.setCustomValidity(''));

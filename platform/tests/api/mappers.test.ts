@@ -74,6 +74,16 @@ describe('row mappers', () => {
     });
   });
 
+  it('carries the coordinator mark on a role and on an invitation, and only when it is set', () => {
+    const row = { id: 'r', event_id: 'e', user_id: 'u', role: 'team_manager', panel: null, team_id: 't', email: 'a@x.test' };
+    expect(toRoleRow({ ...row, coordinator: true })).toMatchObject({ role: 'team_manager', coordinator: true });
+    expect(toRoleRow({ ...row, coordinator: false })).not.toHaveProperty('coordinator');
+    expect(toRoleRow(row)).not.toHaveProperty('coordinator');
+    const invite = { id: 'i', event_id: 'e', email: 'a@x.test', role: 'team_manager', panel: null, team_id: 't' };
+    expect(toInviteRow({ ...invite, coordinator: true })).toMatchObject({ coordinator: true });
+    expect(toInviteRow({ ...invite, coordinator: false })).not.toHaveProperty('coordinator');
+  });
+
   it('maps teams, invitations, overrides and penalties', () => {
     expect(toTeamRow({ id: 't', event_id: 'e', number: '7', name: 'Seven' })).toEqual({ id: 't', eventId: 'e', number: '7', name: 'Seven', school: '' });
     expect(toInviteRow({ id: 'i', event_id: 'e', email: 'a@x.test', role: 'team_manager', panel: null, team_id: 't' })).toEqual({

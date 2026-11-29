@@ -53,8 +53,8 @@ export async function myPassScreen(ctx: Ctx, eventId: string, deps: MyPassDeps =
   function paintOne(card: MyPassCard): HTMLElement {
     const offset = Math.round(Number(card.now) - Date.now());
     const sections: Array<Node | null> = [];
-    // A manager's pass with no name on it would read as genuine at the door and belong to nobody in particular.
-    if (card.kind === 'manager' && card.name === '') {
+    // A manager's or coordinator's pass with no name on it would read as genuine at the door and belong to nobody in particular.
+    if ((card.kind === 'manager' || card.kind === 'coordinator') && card.name === '') {
       const name = h('input', { type: 'text', maxlength: '100', autocomplete: 'name' });
       sections.push(h('form', { class: 'passes-name', onsubmit: (e: Event) => { e.preventDefault(); void act('Saving the name…', async () => { await ctx.api.setManagerPassName(card.passId, name.value); await load(); }); } },
         h('label', { class: 'field' }, h('span', { class: 'field__label' }, 'Your name, as it should appear on the pass'), name),

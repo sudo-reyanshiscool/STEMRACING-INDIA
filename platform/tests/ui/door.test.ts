@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { PassCheckResult } from '../../src/api';
+import { codeAt, importSecret } from '../../src/pass/code';
 import { memoryDoorStore, type DoorStore } from '../../src/pass/door-store';
 import { doorScreen } from '../../src/ui/door';
 import { passCheckPanel } from '../../src/ui/pass-reference';
@@ -43,6 +44,75 @@ describe('Door check', () => {
     button(root, 'Refresh arrivals').click(); await settle();
     expect(text(root.querySelector('.door-arrivals')!)).toContain('1 of 3 checked in today');
     expect(text(root.querySelector('.door-arrivals')!)).toContain('Asha Rao');
+  });
+
+  describe('a coordinator', () => {
+    const COORD = 'coord@x.test';
+    /** Marks a coordinator on the numbered teams, names her pass, puts it on her phone, and leaves the organiser signed in. */
+    async function coordinator(numbers: string[]) {
+      const w = await passWorld();
+      await w.api.signIn(PASS_EMAILS.org);
+      const ids: string[] = [];
+      for (const n of numbers) ids.push((await w.api.listTeams(w.ev.id)).find((t) => t.number === n)?.id ?? (await w.api.createTeam(w.ev.id, { number: n, name: `Team ${n}`, school: 'Hill School' })).id);
+      await w.api.importTeamAccounts(w.ev.id, numbers.map((n, i) => ({ row: i + 1, team: n, name: 'Priya Menon', email: COORD, role: 'coordinator' as const })), false);
+      await w.api.signIn(COORD); await w.api.claimInvitations();
+      const pass = (await w.api.myPass(w.ev.id)).passes.find((p) => p.kind === 'coordinator')!;
+      await w.api.setManagerPassName(pass.passId, 'Priya Menon');
+      const got = await w.api.claimPass(pass.passId, await w.api.myPassLink(pass.passId));
+      const key = await importSecret(got.secret);
+      await w.api.signIn(PASS_EMAILS.org);
+      return { w, ids, pass, code: (at = Date.now()) => codeAt(key, pass.passId, at) };
+    }
+
+    it('reads Coordinator and the numbers of her teams at the door, with no portrait or stream to find', async () => {
+      const { w, code } = await coordinator(['012', '014']);
+      const root = await open(w);
+      await scan(root, await code());
+      expect(text(result(root).querySelector('h2')!)).toBe('Genuine pass');
+      const who = text(result(root).querySelector('.door-result__who')!);
+      expect(who).toContain('Priya Menon');
+      expect(who).toContain('Coordinator');
+      expect(who).toContain('Teams 012, 014');
+      expect(who).not.toContain('Stream to be announced');
+    });
+
+    it('reads Team 012 when she has one team', async () => {
+      const { w, code } = await coordinator(['012']);
+      const root = await open(w);
+      await scan(root, await code());
+      const who = text(result(root).querySelector('.door-result__who')!);
+      expect(who).toContain('Coordinator');
+      expect(who).toContain('Team 012');
+      expect(who).not.toContain('Teams');
+    });
+
+    it('lists her under Coordinators in the arrivals, counted with everyone else, when she was checked with no signal too', async () => {
+      const { w, code } = await coordinator(['012', '014']);
+      const store = memoryDoorStore();
+      let online = true;
+      const root = await open(w, { store, online: () => online });
+      button(root, 'Save door list on this phone').click(); await settle(12);
+      online = false;
+      await scan(root, await code());
+      expect(text(result(root))).toContain('Teams 012, 014');   // the saved list carries her teams
+      expect(text(result(root))).toContain('Checked on this phone');
+      online = true;
+      window.dispatchEvent(new Event('online')); await settle(10);
+      button(root, 'Refresh arrivals').click(); await settle();
+      const arrivals = text(root.querySelector('.door-arrivals')!);
+      expect(arrivals).toContain('1 of 4 checked in today');
+      expect(arrivals).toContain('Coordinators');
+      expect(arrivals).toContain('Priya Menon');
+      expect(arrivals).toContain('Teams 012, 014');
+      expect(arrivals).not.toContain('Team undefined');
+      expect(arrivals).not.toContain('Team null');
+    });
+
+    it('shows no Coordinators group while none has arrived', async () => {
+      const { w } = await coordinator(['012']);
+      const root = await open(w);
+      expect(text(root.querySelector('.door-arrivals')!)).not.toContain('Coordinators');
+    });
   });
 
   it('gives every outcome its own plain heading', async () => {

@@ -48,6 +48,12 @@ export function validDates(event: PassCardData['event']): string {
   return `${part(first, true, first[1] !== last[1])} – ${part(last, true, true)}`;
 }
 
+/** A coordinator's teams as the foil slot shows them: four numbers at most, then how many more. */
+export function teamsInSlot(numbers: string[]): { shown: string[]; more: number } {
+  const shown = numbers.slice(0, 4);
+  return { shown, more: numbers.length - shown.length };
+}
+
 /** The activities still to come, soonest first. One that has started but not finished still counts. */
 export function nextActivities(activities: PassActivity[], nowMs: number, limit = 2): PassActivity[] {
   return activities.filter((a) => { const until = Date.parse(a.end ?? a.start); return Number.isFinite(until) && until >= nowMs; })
@@ -109,30 +115,39 @@ export function createPassCard(initial: PassCardData, options: PassCardOptions =
   const el = h('div', { class: `pass-card pass-card--basic${still ? ' pass-card--still' : ''}`, tabindex: '0', role: 'group' }, h('div', { class: 'pass-card__shadow' }), body);
   const tilt = createTilt(el, { reduce: still });
 
+  /** A coordinator with several teams: her card names the school and lists her team numbers. With one team it is that team's ordinary card. */
+  const several = () => data.kind === 'coordinator' && (data.teams?.length ?? 0) > 1;
   function paintNext(): void {
     const upcoming = nextActivities(data.activities, now());
     const time = (iso: string) => clock(Date.parse(iso)).slice(0, 5);
+    // A coordinator with several teams has each activity marked with the team it is for.
+    const marked = (a: PassActivity) => (several() && a.teamNumber ? `${a.teamNumber} · ${a.title}` : a.title);
     next.replaceChildren(...(upcoming.length
-      ? upcoming.map((a) => h('li', null, h('time', { datetime: a.start }, time(a.start)), h('span', null, a.location ? `${a.title} · ${a.location}` : a.title)))
+      ? upcoming.map((a) => h('li', null, h('time', { datetime: a.start }, time(a.start)), h('span', null, a.location ? `${marked(a)} · ${a.location}` : marked(a))))
       : [h('li', null, h('span', null, data.activities.length ? 'Nothing more on your schedule.' : 'Your schedule will appear here once it is published.'))]));
   }
 
   function paint(): void {
-    const colour = streamColour(data.stream?.index ?? null), dates = validDates(data.event), manager = data.kind === 'manager';
-    const holder = data.name || (manager ? 'Team Manager' : 'Team member');
+    const multi = several(), coordinator = data.kind === 'coordinator';
+    const colour = streamColour(multi ? null : data.stream?.index ?? null), dates = validDates(data.event), manager = data.kind === 'manager';
+    const holder = data.name || (manager ? 'Team Manager' : coordinator ? 'Coordinator' : 'Team member');
+    const numbers = (data.teams ?? []).map((t) => t.number), slot = teamsInSlot(numbers), teamNo = data.team.number ?? '';
+    const slotText = [...slot.shown, ...(slot.more ? [`+${slot.more}`] : [])].join(' ');
     el.style.setProperty('--pc-stream', colour.fill); el.style.setProperty('--pc-stream-ink', colour.ink);
-    el.setAttribute('aria-label', `${holder}, ${data.role}, team ${data.team.number} ${data.team.name}. Press Enter to turn the card over.`);
-    number.textContent = data.team.number; number.classList.toggle('is-long', data.team.number.length > 3);
+    el.setAttribute('aria-label', multi ? `${holder}, ${data.role}, teams ${numbers.join(', ')} ${data.team.name}. Press Enter to turn the card over.`
+      : `${holder}, ${data.role}, team ${teamNo} ${data.team.name}. Press Enter to turn the card over.`);
+    number.textContent = multi ? slotText : teamNo; number.classList.toggle('is-long', !multi && teamNo.length > 3); number.classList.toggle('is-multi', multi);
     eventName.textContent = data.event.name; eventName.title = data.event.name;
     name.textContent = holder; name.classList.toggle('is-long', holder.length > 22);
     role.textContent = data.role; role.classList.toggle('is-manager', manager);
-    role.hidden = manager && !data.name;   // an unnamed manager's card already says Team Manager where the name goes
-    label.textContent = `Team ${data.team.number}`; team.textContent = data.team.name; school.textContent = data.team.school;
+    role.hidden = (manager || coordinator) && !data.name;   // an unnamed manager's or coordinator's card already says so where the name goes
+    label.textContent = multi ? `Teams ${[...slot.shown, ...(slot.more ? [`+${slot.more}`] : [])].join(', ')}` : `Team ${teamNo}`; team.textContent = data.team.name; school.textContent = data.team.school;
     live.replaceChildren(h('b', null, '● '), dates ? `Live · valid ${dates}` : 'Live');
-    stream.textContent = data.stream?.name ?? 'Stream to be announced'; stream.classList.toggle('is-long', !data.stream || data.stream.name.length > 10);
-    kind.textContent = manager ? 'Team manager' : 'Student';
+    // Her teams may sit in different streams, so with several the band is neutral and says who she is.
+    stream.textContent = multi ? 'Coordinator' : data.stream?.name ?? 'Stream to be announced'; stream.classList.toggle('is-long', multi || !data.stream || data.stream.name.length > 10);
+    kind.textContent = manager ? 'Team manager' : coordinator ? 'Coordinator' : 'Student';
     backName.textContent = holder;
-    backLine.textContent = [`Team ${data.team.number}`, data.team.name, data.stream?.name].filter(Boolean).join(' · ');
+    backLine.textContent = [multi ? `Teams ${numbers.join(', ')}` : `Team ${teamNo}`, data.team.name, multi ? '' : data.stream?.name].filter(Boolean).join(' · ');
     clock = clockIn(data.timezone); clockEl.textContent = clock(now());
     paintNext();
     if (data.portrait) {
@@ -165,7 +180,10 @@ export function createPassCard(initial: PassCardData, options: PassCardOptions =
 
   function remask(): void {
     if (!foil) return;
-    const mask = drawMask(data.team.number, portrait?.complete && portrait.naturalWidth ? portrait : null);
+    // The numbers of several teams are cut in short lines (two to a line), so they stay big enough to read.
+    const slot = teamsInSlot((data.teams ?? []).map((t) => t.number)), tokens = [...slot.shown, ...(slot.more ? [`+${slot.more}`] : [])], lines: string[] = [];
+    for (let i = 0; i < tokens.length; i += 2) lines.push(tokens.slice(i, i + 2).join(' '));
+    const mask = drawMask(several() ? lines.join('\n') : data.team.number ?? '', portrait?.complete && portrait.naturalWidth ? portrait : null);
     if (mask) foil.setMask(mask); else stopFoil();
   }
   function stopFoil(): void {

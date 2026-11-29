@@ -1,16 +1,28 @@
-/** Paddock Pass: the digital ID cards for students and team managers. Shapes shared by the app, the pass page and the door. */
+/** Paddock Pass: the digital ID cards for students, team managers and coordinators. Shapes shared by the app, the pass page and the door. */
 
 export interface PassStream { name: string; index: number }
-export interface PassActivity { title: string; kind: string; start: string; end: string | null; location: string }
+/** `teamNumber` is on a coordinator's activities only: the team each belongs to. */
+export interface PassActivity { title: string; kind: string; start: string; end: string | null; location: string; teamNumber?: string }
+/** student: a team member. manager: a team manager with no coordinator mark. coordinator: one pass across all the teams they coordinate. */
+export type PassKind = 'student' | 'manager' | 'coordinator';
+/** One of a coordinator's teams, as a card or the door lists it. */
+export interface PassTeam { id: string; number: string; name: string; school: string }
 
 /** Everything a phone needs to draw one card and keep it right without signal. */
 export interface PassCardData {
   passId: string;
-  kind: 'student' | 'manager';
+  kind: PassKind;
   name: string;
   role: string;
-  team: { number: string; name: string; school: string };
+  /**
+   * The team named on the card. A coordinator with several teams has `number: null`, the first team's school (and
+   * "and others") as `name` and no school. Anything that formats or sorts by the number must allow for null.
+   */
+  team: { number: string | null; name: string; school: string };
+  /** A coordinator's teams in team-number order. Absent on a student's and a team manager's card. */
+  teams?: PassTeam[];
   event: { id: string; name: string; startsOn: string | null; days: string[] };
+  /** Null before a schedule is published, and for a coordinator with several teams (her teams may sit in different streams). */
   stream: PassStream | null;
   activities: PassActivity[];
   timezone: string;
@@ -26,7 +38,7 @@ export interface PassCardData {
 export type PassStatus = 'new' | 'sent' | 'claimed';
 export interface TeamPass {
   id: string;
-  kind: 'student' | 'manager';
+  kind: PassKind;
   memberId: string | null;
   name: string;
   role: string;
@@ -38,7 +50,7 @@ export interface TeamPass {
   portraitStale: boolean;
   /** A fingerprint of the member's submitted portrait as it was when the passes were read. Sent back with the small copy made from it. */
   sourceHash: string | null;
-  /** The signed-in person's own pass: a manager's own, or the student pass their account is matched to. */
+  /** The signed-in person's own pass: a manager's or coordinator's own, or the student pass their account is matched to. */
   mine: boolean;
   /** The team account matched to this student pass, or null. Always null for a manager pass. */
   accountId: string | null;
@@ -74,7 +86,13 @@ export function cardFor(team: TeamPasses, pass: TeamPass): PassCardData {
  * unlisted: only when checking without signal, for a pass issued after the door list was downloaded.
  */
 export type PassCheckOutcome = 'genuine' | 'replay' | 'expired' | 'invalid' | 'wrong_event' | 'unknown' | 'unlisted';
-export interface PassHolder { name: string; role: string; kind: 'student' | 'manager'; team: { number: string; name: string }; stream: PassStream | null; portrait: string | null }
+export interface PassHolder {
+  name: string; role: string; kind: PassKind; portrait: string | null;
+  /** A coordinator with several teams has `number: null`: her numbers are in `teams`. */
+  team: { number: string | null; name: string };
+  teams?: PassTeam[];
+  stream: PassStream | null;
+}
 export interface PassCheckResult {
   result: PassCheckOutcome;
   holder?: PassHolder;
@@ -86,14 +104,20 @@ export interface PassCheckResult {
 }
 
 export interface DoorEntry {
-  id: string; kind: 'student' | 'manager'; name: string; role: string; team: { number: string; name: string }; stream: PassStream | null;
+  id: string; kind: PassKind; name: string; role: string; team: { number: string | null; name: string }; teams?: PassTeam[]; stream: PassStream | null;
   /** Hex secrets: the phone that holds the pass, and the manager's phone when the manager shows it. */
   holder: string | null; presenter: string | null; hasPortrait: boolean;
 }
 export interface DoorList { now: number; timezone: string; pulseKey: string; passes: DoorEntry[] }
 /** A check made without signal, waiting to be uploaded. */
 export interface QueuedCheck { id: string; passId: string; step: number; result: 'genuine' | 'replay'; presenter: boolean; gate: string; device: string; scannedAt: string }
-export interface PassArrivals { day: string; total: number; arrived: Array<{ passId: string; name: string; kind: 'student' | 'manager'; teamNumber: string; teamName: string; firstSeen: string; gate: string }> }
+export interface PassArrivals {
+  day: string; total: number;
+  /** Students and team managers, each with their team. */
+  arrived: Array<{ passId: string; name: string; kind: 'student' | 'manager'; teamNumber: string; teamName: string; firstSeen: string; gate: string }>;
+  /** Coordinators belong to no one team, so they are listed apart. Always there, and empty when none has arrived. */
+  coordinators: Array<{ passId: string; name: string; kind: 'coordinator'; teams: PassTeam[]; firstSeen: string; gate: string }>;
+}
 export interface CheckOptions { gate?: string; checkId?: string; device?: string }
 
 /** The link a student opens. The token sits after the #, so it is never sent to the web host. */

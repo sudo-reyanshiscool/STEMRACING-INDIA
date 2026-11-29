@@ -45,7 +45,7 @@ export async function verifyOffline(cache: { list: DoorList; portraits: Record<s
   const result = !prior || same ? 'genuine' : 'replay';
   return {
     result: { result, offline: true, presenter, firstSeenToday,
-      holder: { name: entry.name, role: entry.role, kind: entry.kind, team: entry.team, stream: entry.stream, portrait: cache.portraits[entry.id] ?? null } },
+      holder: { name: entry.name, role: entry.role, kind: entry.kind, team: entry.team, ...(entry.teams ? { teams: entry.teams } : {}), stream: entry.stream, portrait: cache.portraits[entry.id] ?? null } },
     record: same ? null : { passId: entry.id, step: parsed.step, result, presenter },
   };
 }

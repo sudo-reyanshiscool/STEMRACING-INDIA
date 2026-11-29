@@ -23,10 +23,13 @@ export function drawMask(number: string, portrait: CanvasImageSource | null): HT
   ctx.fillStyle = '#000'; ctx.fillRect(0, 0, MASK_W, MASK_H);
   ctx.globalCompositeOperation = 'lighter';
 
-  // The team number, shrunk to fit beside the portrait however long it is.
+  // The team number, shrunk to fit beside the portrait however long it is. Several teams' numbers come as lines (separated
+  // by a newline): each is drawn at half size, one under the other, from the top of where a single number sits.
+  const lines = number.split('\n'), flat = lines.join(' ');
   ctx.font = FONT; ctx.textAlign = 'right'; ctx.fillStyle = '#f00';
-  const room = MASK_W * 0.43, wide = ctx.measureText(number).width || 1, scale = Math.min(1, room / wide);
-  ctx.save(); ctx.translate(MASK_W * 0.945, MASK_H * 0.30); ctx.scale(scale, scale); ctx.fillText(number, 0, 0); ctx.restore();
+  const room = MASK_W * 0.43, wide = Math.max(1, ...lines.map((l) => ctx!.measureText(l).width)), scale = Math.min(lines.length > 1 ? 0.5 : 1, room / wide);
+  if (lines.length === 1) { ctx.save(); ctx.translate(MASK_W * 0.945, MASK_H * 0.30); ctx.scale(scale, scale); ctx.fillText(number, 0, 0); ctx.restore(); }
+  else lines.forEach((line, i) => { ctx!.save(); ctx!.translate(MASK_W * 0.945, MASK_H * 0.17 + 108 * scale + i * 150 * scale); ctx!.scale(scale, scale); ctx!.fillText(line, 0, 0); ctx!.restore(); });
 
   // The track shape as a large outline, running off the right-hand edge behind the lower half of the card.
   ctx.save(); ctx.translate(MASK_W * 0.45, MASK_H * 0.465); ctx.scale(0.5, 0.5); ctx.strokeStyle = '#00f'; ctx.lineWidth = 6; ctx.lineJoin = 'round'; ctx.stroke(track); ctx.restore();
@@ -39,7 +42,7 @@ export function drawMask(number: string, portrait: CanvasImageSource | null): HT
   else {
     ctx.save(); ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.clip();
     ctx.font = FONT; ctx.textAlign = 'center'; ctx.fillStyle = '#0f0';
-    const s = Math.min((1.5 * r) / wide, 0.6); ctx.translate(cx, cy + 50 * s); ctx.scale(s, s); ctx.fillText(number, 0, 0); ctx.restore();
+    const whole = ctx.measureText(flat).width || 1, s = Math.min((1.5 * r) / whole, 0.6); ctx.translate(cx, cy + 50 * s); ctx.scale(s, s); ctx.fillText(flat, 0, 0); ctx.restore();
   }
   return canvas;
 }

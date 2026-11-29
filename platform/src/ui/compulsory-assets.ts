@@ -2,6 +2,7 @@ import type {Ctx} from './ctx';
 import type {TeamRow} from '../api';
 import {COMPULSORY_ASSET_SPECS,SCHOOL_NAME_MAX,validateCompulsoryFile,validateMemberPortraits,validateSchoolName,validateTeamColours,type CompulsoryAssetKey,type StoredCompulsoryFile,type TeamCompulsoryAssets,type TeamMemberPortrait} from '../api/compulsory-assets';
 import {h} from './dom';
+import {teamPicker} from './team-picker';
 import {readSubmissionFile} from './submission-file';
 import {submissionErrorText as errorText,validateSubmission,SubmissionValidationError} from './submission-errors';
 const fields={team_logo:'teamLogo',car_render_fl:'carRenderFL',car_render_fr:'carRenderFR',car_model_3d:'carModel3D',model_materials:'modelMaterials',school_logo:'schoolLogo'} as const;
@@ -14,15 +15,16 @@ export async function compulsoryAssetsSection(ctx:Ctx,eventId:string,teams:TeamR
  const viewOnly=(target:string)=>!isStaff&&!roles.some(r=>r.role==='spectator')&&!writeTeamIds.includes(target);
  const available=teams.filter(t=>isStaff||roles.some(r=>r.role==='spectator')||managedTeamIds.includes(t.id));
  const root=h('section',{class:'stack stack--lg compulsory-assets-container'});if(!available.length)return root;
- let teamId=available[0].id,request=0,alive=true;
+ const picker=teamPicker(eventId,available,id=>{teamId=id;void refresh();});
+ let teamId=picker.current,request=0,alive=true;
+ /** The picker's own control while there are several teams; with one there is nothing to choose, and this stays out of the page. */
+ const chooser=(picker.element?.querySelector('select')??h('select',{'aria-label':'Select team for compulsory asset submission'})) as HTMLSelectElement;
  ctx.onLeave(()=>{alive=false;request++;});
  const status=h('p',{role:'status',hidden:true});
  const notify=(message:string,failed=false)=>{if(!alive)return;status.textContent=message;status.hidden=false;status.className=failed?'alert':'notice';};
  const body=h('div',{class:'stack stack--lg'});
- const chooser=h('select',{'aria-label':'Select team for compulsory asset submission'},available.map(t=>h('option',{value:t.id},`${t.number} · ${t.name}`)));
- chooser.onchange=()=>{teamId=chooser.value;void refresh();};
  root.append(h('p',{class:'eyebrow'},'Competition deliverables'),h('h2',null,'Compulsory Digital Media Submissions'),h('p',{class:'muted'},'Submit all ten media categories, including your school’s logo and name. Organisers review file contents and confirm that every registered member has a portrait.'),status);
- if(available.length>1)root.append(h('label',{class:'field'},'Team',chooser));root.append(body);
+ if(picker.element)root.append(picker.element);root.append(body);
  async function refresh(){
   const current=++request,target=teamId;body.replaceChildren(h('p',null,'Loading media status…'));
   try{const state=await ctx.api.getCompulsoryAssets(eventId,target);if(alive&&current===request)render(state,target);}

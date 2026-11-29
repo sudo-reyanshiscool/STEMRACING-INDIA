@@ -1,7 +1,7 @@
 import { currentStep, importSecret, macFor, parsePassCode, toHex } from '../pass/code';
 import { teamActivities, type ScheduleDoc } from '../scheduling';
 import type { TeamMemberPortrait } from './compulsory-assets';
-import type { CheckOptions, DoorList, MyPass, PassArrivals, PassCardData, PassCheckResult, PassHolder, PassStream, QueuedCheck, TeamPass, TeamPasses } from './passes';
+import type { CheckOptions, DoorList, MyPass, PassArrivals, PassCardData, PassCheckResult, PassHolder, PassKind, PassStream, PassTeam, QueuedCheck, TeamPass, TeamPasses } from './passes';
 import type { StoredAccount } from './team-accounts';
 import { ApiError, type EventRow, type TeamRow } from './types';
 
@@ -18,6 +18,8 @@ export interface PassHost {
   team(eventId: string, teamId: string): TeamRow | undefined;
   members(eventId: string, teamId: string): TeamMemberPortrait[];
   managers(eventId: string, teamId: string): string[];
+  /** The people holding team_manager with the coordinator mark at the event, and the teams they hold it on. */
+  coordinators(eventId: string): Array<{ userId: string; teamIds: string[] }>;
   schedule(eventId: string): ScheduleDoc | null;
   /** The signed-in person's address, lower case. */
   email(): string | null;
@@ -31,7 +33,8 @@ export interface PassHost {
 }
 
 interface Pass {
-  id: string; eventId: string; teamId: string; kind: 'student' | 'manager'; memberId: string | null; userId: string | null; holderName: string;
+  /** A coordinator's pass belongs to no one team: its `teamId` is ''. */
+  id: string; eventId: string; teamId: string; kind: PassKind; memberId: string | null; userId: string | null; holderName: string;
   nameKey: string; sourceHash: string; portrait: string | null; portraitHash: string | null; token: string | null; holder: string | null; presenter: string | null;
   linkSentAt: string | null; claimedAt: string | null; created: number;
   /** When a student pass was first found without its member. Kept a week in case the member is being corrected. */
@@ -52,8 +55,16 @@ const tidy = (n: string) => n.trim().replace(/\s+/g, ' ');
 const fingerprint = (text: string) => { let h = 0x811c9dc5; for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193) >>> 0; return `${text.length.toString(16)}-${h.toString(16)}`; };
 
 const ORPHAN_DAYS = 7;
+/** Team-number order: numbers as numbers first, then the rest as text. */
+const byNumber = (a: TeamRow, b: TeamRow) => {
+  const n = (t: TeamRow) => (/^[0-9]{1,9}$/.test(t.number) ? Number(t.number) : null), x = n(a), y = n(b);
+  return (x === null ? 1 : 0) - (y === null ? 1 : 0) || (x !== null && y !== null ? x - y : 0) || a.number.localeCompare(b.number) || a.id.localeCompare(b.id);
+};
+const blank = (eventId: string, teamId: string, kind: PassKind, userId: string | null, memberId: string | null, created: number): Pass => ({
+  id: uuid(), eventId, teamId, kind, memberId, userId, holderName: '', nameKey: '', sourceHash: '', portrait: null, portraitHash: null,
+  token: null, holder: null, presenter: null, linkSentAt: null, claimedAt: null, created, orphanedAt: null, accountId: null });
 
-/** An in-memory copy of the rules in migrations 0059 and 0060, for tests and the offline showcase. */
+/** An in-memory copy of the rules in migrations 0059 to 0064, for tests and the offline showcase. */
 export class MemoryPasses {
   private passes: Pass[] = [];
   private checks: Check[] = [];
@@ -72,6 +83,12 @@ export class MemoryPasses {
   private guard(passId: string): Pass {
     const p = this.passes.find((x) => x.id === passId);
     if (!p) throw forbidden();
+    if (p.kind === 'coordinator') {
+      // Her own pass, or the event's organisers and Chair: never a team's manager.
+      this.follow(p.eventId);
+      if (!this.passes.includes(p) || !this.host.userId() || !this.host.event(p.eventId) || !(this.host.staff(p.eventId) || (p.userId === this.host.userId() && this.holderOf(p)))) throw forbidden();
+      return p;
+    }
     this.teamAccess(p.eventId, p.teamId);
     this.follow(p.eventId);
     return p;
@@ -79,7 +96,13 @@ export class MemoryPasses {
   private doorAccess(eventId: string): void {
     if (!this.host.userId() || !this.host.event(eventId) || !this.host.staff(eventId)) throw forbidden('Door checks are for event organisers');
   }
+  /** The teams a person coordinates at the event, in team-number order. */
+  private coordTeams(eventId: string, userId: string | null): TeamRow[] {
+    const ids = this.host.coordinators(eventId).find((c) => c.userId === userId)?.teamIds ?? [];
+    return ids.map((id) => this.host.team(eventId, id)).filter((t): t is TeamRow => !!t).sort(byNumber);
+  }
   private holderOf(p: Pass): { name: string; role: string } | null {
+    if (p.kind === 'coordinator') return this.coordTeams(p.eventId, p.userId).length ? { name: p.holderName, role: 'Coordinator' } : null;
     if (p.kind === 'manager') return this.host.managers(p.eventId, p.teamId).includes(p.userId!) ? { name: p.holderName, role: 'Team Manager' } : null;
     const m = this.host.members(p.eventId, p.teamId).find((x) => x.id === p.memberId);
     return m ? { name: tidy(m.name), role: m.role.trim() } : null;
@@ -96,12 +119,61 @@ export class MemoryPasses {
     return { stream: this.streamOf(eventId, teamId), timezone: doc.timezone, days: doc.days.map((d) => d.date).sort(),
       activities: teamActivities(doc, teamId).map((a) => ({ title: a.title, kind: a.kind, start: a.start, end: a.end, location: a.location ?? '' })) };
   }
+  /** What a coordinator's card and the door show for her teams: the team itself when there is one, else the first team's school (and others). */
+  private coordinated(p: Pass) {
+    const ts = this.coordTeams(p.eventId, p.userId), first = ts[0], one = ts.length === 1;
+    const teams: PassTeam[] = ts.map((t) => ({ id: t.id, number: t.number, name: t.name, school: t.school }));
+    const team = one ? { number: first.number, name: first.name, school: first.school }
+      : { number: null, name: first.school + (ts.some((t) => t.school !== first.school) ? ' and others' : ''), school: '' };
+    return { ts, first, one, teams, team };
+  }
   private card(p: Pass): PassCardData {
-    const h = this.holderOf(p)!, e = this.host.event(p.eventId)!, t = this.host.team(p.eventId, p.teamId)!, s = this.schedule(p.eventId, p.teamId);
+    const h = this.holderOf(p)!, e = this.host.event(p.eventId)!;
+    if (p.kind === 'coordinator') {
+      const { ts, first, one, teams, team } = this.coordinated(p), base = this.schedule(p.eventId, first.id);
+      const activities = ts.flatMap((t, o) => this.schedule(p.eventId, t.id).activities.map((a, i) => ({ a: { ...a, teamNumber: t.number }, o, i })))
+        .sort((x, y) => Date.parse(x.a.start) - Date.parse(y.a.start) || x.o - y.o || x.i - y.i).map((x) => x.a);
+      return { passId: p.id, kind: p.kind, name: h.name, role: h.role, team, teams, event: { id: e.id, name: e.name, startsOn: e.startsOn, days: base.days },
+        stream: one ? base.stream : null, activities, timezone: base.timezone, portrait: p.portrait, pulseKey: this.pulseKey(p.eventId), now: this.now() };
+    }
+    const t = this.host.team(p.eventId, p.teamId)!, s = this.schedule(p.eventId, p.teamId);
     return { passId: p.id, kind: p.kind, name: h.name, role: h.role, team: { number: t.number, name: t.name, school: t.school }, event: { id: e.id, name: e.name, startsOn: e.startsOn, days: s.days },
       stream: s.stream, activities: s.activities, timezone: s.timezone, portrait: p.portrait, pulseKey: this.pulseKey(p.eventId), now: this.now() };
   }
+  /**
+   * A coordinator has one pass while she holds the mark on at least one team. A manager pass she had for a team she
+   * coordinates is folded into it (its name, portrait and door checks), and goes. When the mark has gone from every
+   * team, the pass goes the other way into the manager pass for a team she still manages.
+   */
+  private syncCoordinators(eventId: string): void {
+    const marked = new Map(this.host.coordinators(eventId).map((c) => [c.userId, c.teamIds]));
+    const ofEvent = () => this.passes.filter((p) => p.eventId === eventId);
+    const coordinatorPass = (userId: string | null) => ofEvent().find((p) => p.kind === 'coordinator' && p.userId === userId);
+    for (const userId of marked.keys()) if (!coordinatorPass(userId)) this.passes.push(blank(eventId, '', 'coordinator', userId, null, ++this.seq));
+    const gone = new Set<string>();
+    for (const m of ofEvent().filter((p) => p.kind === 'manager' && marked.get(p.userId!)?.includes(p.teamId))) {
+      const k = coordinatorPass(m.userId)!;
+      if (!k.holderName && m.holderName) k.holderName = m.holderName;
+      if (!k.portrait && m.portrait) { k.portrait = m.portrait; k.portraitHash = m.portraitHash; }
+      for (const c of this.checks) if (c.passId === m.id) c.passId = k.id;
+      gone.add(m.id);
+    }
+    for (const k of ofEvent().filter((p) => p.kind === 'coordinator' && !marked.has(p.userId!))) {
+      const teams = this.host.teams(eventId).filter((t) => this.host.team(eventId, t) && this.host.managers(eventId, t).includes(k.userId!))
+        .map((t) => this.host.team(eventId, t)!).sort(byNumber);
+      teams.forEach((team, n) => {
+        let m = ofEvent().find((p) => p.kind === 'manager' && p.teamId === team.id && p.userId === k.userId);
+        if (!m) { m = blank(eventId, team.id, 'manager', k.userId, null, ++this.seq); this.passes.push(m); }
+        if (!m.holderName) m.holderName = k.holderName;
+        if (!m.portrait && k.portrait) { m.portrait = k.portrait; m.portraitHash = k.portraitHash; }
+        if (n === 0) for (const c of this.checks) if (c.passId === k.id) c.passId = m.id;
+      });
+      gone.add(k.id);
+    }
+    if (gone.size) { this.passes = this.passes.filter((p) => !gone.has(p.id)); this.checks = this.checks.filter((c) => !gone.has(c.passId)); }
+  }
   private sync(eventId: string, teamId: string, opened = true): void {
+    this.syncCoordinators(eventId);
     const members = this.host.members(eventId, teamId), live = new Set(members.map((m) => m.id));
     const mine = () => this.passes.filter((p) => p.eventId === eventId && p.teamId === teamId);
     for (const m of members) {
@@ -115,9 +187,10 @@ export class MemoryPasses {
         token: null, holder: null, presenter: null, linkSentAt: null, claimedAt: null, created: ++this.seq, orphanedAt: null, accountId: null });
     }
     const managers = this.host.managers(eventId, teamId);
-    for (const userId of managers) if (!mine().some((p) => p.kind === 'manager' && p.userId === userId))
-      this.passes.push({ id: uuid(), eventId, teamId, kind: 'manager', memberId: null, userId, holderName: '', nameKey: '', sourceHash: '', portrait: null, portraitHash: null,
-        token: null, holder: null, presenter: null, linkSentAt: null, claimedAt: null, created: ++this.seq, orphanedAt: null, accountId: null });
+    // A coordinator holds her one pass instead of a manager pass for each of her teams.
+    const coordinators = new Set(this.host.coordinators(eventId).filter((c) => c.teamIds.includes(teamId)).map((c) => c.userId));
+    for (const userId of managers) if (!coordinators.has(userId) && !mine().some((p) => p.kind === 'manager' && p.userId === userId))
+      this.passes.push(blank(eventId, teamId, 'manager', userId, null, ++this.seq));
     // A pass whose member has gone is refused from now on. One that reached a phone, or has a link out, is kept a week.
     const now = this.now(), orphan = (p: Pass) => p.kind === 'student' && !live.has(p.memberId!);
     for (const p of mine()) if (orphan(p) && p.orphanedAt === null) p.orphanedAt = now;
@@ -152,6 +225,7 @@ export class MemoryPasses {
   }
   /** The database brings passes in line whenever a team's members or managers change. Here that happens on the way in. */
   private follow(eventId: string): void {
+    this.syncCoordinators(eventId);
     for (const key of new Set(this.passes.filter((p) => p.eventId === eventId).map((p) => p.teamId))) if (this.host.team(eventId, key)) this.sync(eventId, key, false);
   }
 
@@ -160,7 +234,7 @@ export class MemoryPasses {
     return p.kind === 'student' && !!p.accountId && !!email && this.host.account(p.accountId)?.email === email;
   }
   /** The signed-in person's own: their manager pass, or the student pass their account is matched to. */
-  private mine(p: Pass): boolean { return p.kind === 'manager' ? p.userId === this.host.userId() : this.ownAccount(p); }
+  private mine(p: Pass): boolean { return p.kind === 'student' ? this.ownAccount(p) : p.userId === this.host.userId(); }
   /** A team manager whose account is matched to their own place on the team list holds that student pass, not a manager pass. */
   private superseded(p: Pass): boolean {
     if (p.kind !== 'manager' || !p.userId) return false;
@@ -171,7 +245,9 @@ export class MemoryPasses {
   async teamPasses(eventId: string, teamId: string): Promise<TeamPasses> {
     this.teamAccess(eventId, teamId); this.sync(eventId, teamId);
     const e = this.host.event(eventId)!, t = this.host.team(eventId, teamId)!, s = this.schedule(eventId, teamId), order = this.host.members(eventId, teamId).map((m) => m.id);
-    const rows = this.passes.filter((p) => p.eventId === eventId && p.teamId === teamId && this.holderOf(p) && !this.superseded(p))
+    // A coordinator's pass is listed for each team she coordinates, to her and to staff, never to a team's own manager.
+    const hers = (p: Pass) => p.kind === 'coordinator' && (this.host.staff(eventId) || p.userId === this.host.userId()) && this.coordTeams(eventId, p.userId).some((t) => t.id === teamId);
+    const rows = this.passes.filter((p) => p.eventId === eventId && (p.teamId === teamId || hers(p)) && this.holderOf(p) && !this.superseded(p))
       .sort((a, b) => a.kind.localeCompare(b.kind) || order.indexOf(a.memberId ?? '') - order.indexOf(b.memberId ?? '') || a.created - b.created);
     const passes: TeamPass[] = rows.map((p) => { const h = this.holderOf(p)!; return { id: p.id, kind: p.kind, memberId: p.memberId, name: h.name, role: h.role,
       status: p.holder ? 'claimed' : p.token ? 'sent' : 'new', claimedAt: p.claimedAt, linkSentAt: p.linkSentAt, portrait: p.portrait,
@@ -182,7 +258,7 @@ export class MemoryPasses {
   }
   async setPassPortrait(passId: string, jpeg: string, source?: string | null): Promise<void> {
     const p = this.guard(passId);
-    if (p.kind === 'manager' && p.userId !== this.host.userId() && !this.host.staff(p.eventId)) throw forbidden('A manager adds their own portrait');
+    if (p.kind !== 'student' && p.userId !== this.host.userId() && !this.host.staff(p.eventId)) throw forbidden('A manager adds their own portrait');
     let bytes: string;
     try { bytes = atob(jpeg); } catch { throw new ApiError('invalid', 'The portrait must be a JPEG'); }
     if (bytes.length < 4 || bytes.length > 65536 || !bytes.startsWith('\xff\xd8\xff')) throw new ApiError('invalid', 'The portrait must be a JPEG of at most 64 KB');
@@ -190,17 +266,21 @@ export class MemoryPasses {
   }
   async setManagerPassName(passId: string, name: string): Promise<void> {
     const p = this.guard(passId), n = tidy(name);
-    if (p.kind !== 'manager' || n.length < 1 || n.length > 100) throw new ApiError('invalid', 'Enter the manager’s name, up to 100 characters');
+    if (p.kind === 'student' || n.length < 1 || n.length > 100) throw new ApiError('invalid', 'Enter the manager’s name, up to 100 characters');
     if (p.userId !== this.host.userId() && !this.host.staff(p.eventId)) throw forbidden('A manager names their own pass');
     p.holderName = n;
   }
   async passLink(passId: string): Promise<string> {
     const p = this.guard(passId);
-    if (p.kind === 'manager' && p.userId !== this.host.userId() && !this.host.staff(p.eventId)) throw forbidden('A manager sends their own pass to their own phone');
+    if (p.kind !== 'student' && p.userId !== this.host.userId() && !this.host.staff(p.eventId)) throw forbidden('A manager sends their own pass to their own phone');
     return this.issue(p);
   }
+  /** A manager's or coordinator's pass with no name on it would read as genuine at the door and belong to nobody in particular. */
+  private named(p: Pass): void {
+    if (p.kind !== 'student' && !p.holderName) throw new ApiError('invalid', `Add the ${p.kind === 'coordinator' ? 'coordinator' : 'manager'}’s name to the pass first`);
+  }
   private issue(p: Pass): string {
-    if (p.kind === 'manager' && !p.holderName) throw new ApiError('invalid', 'Add the manager’s name to the pass first');
+    this.named(p);
     p.token = randomHex(32); p.holder = null; p.claimedAt = null; p.linkSentAt = new Date(this.now()).toISOString();
     return p.token;
   }
@@ -210,17 +290,22 @@ export class MemoryPasses {
     if (!this.host.userId() || !email || !this.host.event(eventId)) return { state: 'none', passes: [] };
     const own: Pass[] = [];
     let unmatched = false, noList = false, onTeam = false;
+    this.syncCoordinators(eventId);
+    const coordinated = this.host.coordinators(eventId).find((c) => c.userId === this.host.userId())?.teamIds ?? [];
     for (const t of this.host.teams(eventId)) {
       this.sync(eventId, t, false);
       const accounts = this.host.accounts(eventId, t).filter((a) => a.email === email);
       const manages = this.host.managers(eventId, t).includes(this.host.userId()!);
       if (!accounts.length && !manages) continue;
       onTeam = true;
+      if (coordinated.includes(t)) continue;   // her one pass below stands for every team she coordinates
       const students = this.passes.filter((p) => p.eventId === eventId && p.teamId === t && p.kind === 'student' && this.ownAccount(p) && this.holderOf(p));
       const manager = manages && !students.length ? this.passes.filter((p) => p.eventId === eventId && p.teamId === t && p.kind === 'manager' && p.userId === this.host.userId() && this.holderOf(p)) : [];
       own.push(...students, ...manager);
       if (!students.length && !manager.length) { if (this.host.members(eventId, t).length === 0) noList = true; else unmatched = true; }
     }
+    const coordinator = this.passes.find((p) => p.eventId === eventId && p.kind === 'coordinator' && p.userId === this.host.userId() && this.holderOf(p));
+    if (coordinator) own.push(coordinator);
     const passes = own.map((p) => ({ ...this.card(p), status: (p.holder ? 'claimed' : p.token ? 'sent' : 'new') as 'new' | 'sent' | 'claimed', claimedAt: p.claimedAt }));
     return { state: !onTeam ? 'none' : passes.length ? 'ready' : noList ? 'no-list' : unmatched ? 'unmatched' : 'none', passes };
   }
@@ -256,7 +341,7 @@ export class MemoryPasses {
   }
   async presentPass(passId: string): Promise<string> {
     const p = this.guard(passId);
-    if (p.kind === 'manager' && !p.holderName) throw new ApiError('invalid', 'Add the manager’s name to the pass first');
+    this.named(p);
     // Everyone allowed to show a pass shares one secret, so a second person, or a reload, does not stop the first.
     p.presenter ??= randomHex(32);
     return p.presenter;
@@ -282,7 +367,12 @@ export class MemoryPasses {
     return this.card(p);
   }
   private holder(p: Pass): PassHolder {
-    const h = this.holderOf(p)!, t = this.host.team(p.eventId, p.teamId)!;
+    const h = this.holderOf(p)!;
+    if (p.kind === 'coordinator') {
+      const { first, one, teams, team } = this.coordinated(p);
+      return { ...h, kind: p.kind, team: { number: team.number, name: team.name }, teams, stream: one ? this.streamOf(p.eventId, first.id) : null, portrait: p.portrait };
+    }
+    const t = this.host.team(p.eventId, p.teamId)!;
     return { ...h, kind: p.kind, team: { number: t.number, name: t.name }, stream: this.streamOf(p.eventId, p.teamId), portrait: p.portrait };
   }
   private today(eventId: string, at: number): string {
@@ -305,13 +395,18 @@ export class MemoryPasses {
     if (!same) this.checks.push({ id: options.checkId ?? uuid(), eventId, passId: p.id, step: parsed.step, result, presenter, gate: (options.gate ?? '').trim().slice(0, 40), device, scannedAt: new Date(now).toISOString() });
     return { result, presenter, firstSeenToday: earlier, holder: this.holder(p) };
   }
+  /** Passes in the door's order: by team number, and coordinators, who have no one team, last. */
   private listed(eventId: string): Pass[] {
-    return this.passes.filter((p) => p.eventId === eventId && this.holderOf(p)).sort((a, b) => this.host.team(eventId, a.teamId)!.number.localeCompare(this.host.team(eventId, b.teamId)!.number) || a.kind.localeCompare(b.kind) || a.created - b.created);
+    const number = (p: Pass) => (p.kind === 'coordinator' ? null : this.host.team(eventId, p.teamId)!.number);
+    return this.passes.filter((p) => p.eventId === eventId && this.holderOf(p)).sort((a, b) => {
+      const x = number(a), y = number(b);
+      return (x === null ? 1 : 0) - (y === null ? 1 : 0) || (x !== null && y !== null ? x.localeCompare(y) : 0) || a.kind.localeCompare(b.kind) || a.created - b.created;
+    });
   }
   async doorList(eventId: string): Promise<DoorList> {
     this.doorAccess(eventId); this.follow(eventId);
     return { now: this.now(), timezone: this.host.schedule(eventId)?.timezone ?? 'Asia/Kolkata', pulseKey: this.pulseKey(eventId),
-      passes: this.listed(eventId).map((p) => { const h = this.holder(p); return { id: p.id, kind: p.kind, name: h.name, role: h.role, team: h.team, stream: h.stream, holder: p.holder, presenter: p.presenter, hasPortrait: p.portrait !== null }; }) };
+      passes: this.listed(eventId).map((p) => { const h = this.holder(p); return { id: p.id, kind: p.kind, name: h.name, role: h.role, team: h.team, ...(h.teams ? { teams: h.teams } : {}), stream: h.stream, holder: p.holder, presenter: p.presenter, hasPortrait: p.portrait !== null }; }) };
   }
   async doorPortraits(eventId: string, after: string | null = null): Promise<Array<{ id: string; portrait: string }>> {
     this.doorAccess(eventId);
@@ -330,13 +425,19 @@ export class MemoryPasses {
   async passArrivals(eventId: string): Promise<PassArrivals> {
     this.doorAccess(eventId); this.follow(eventId);
     const day = this.today(eventId, this.now()), listed = this.listed(eventId);
+    const firstToday = (p: Pass) => this.checks.filter((c) => c.passId === p.id && c.result === 'genuine' && this.today(eventId, Date.parse(c.scannedAt)) === day).sort((a, b) => a.scannedAt.localeCompare(b.scannedAt))[0];
+    const newest = (a: { firstSeen: string }, b: { firstSeen: string }) => b.firstSeen.localeCompare(a.firstSeen);
     const arrived = listed.flatMap((p) => {
-      const first = this.checks.filter((c) => c.passId === p.id && c.result === 'genuine' && this.today(eventId, Date.parse(c.scannedAt)) === day).sort((a, b) => a.scannedAt.localeCompare(b.scannedAt))[0];
-      if (!first) return [];
+      const first = firstToday(p);
+      if (!first || p.kind === 'coordinator') return [];
       const h = this.holder(p);
-      return [{ passId: p.id, name: h.name, kind: p.kind, teamNumber: h.team.number, teamName: h.team.name, firstSeen: first.scannedAt, gate: first.gate }];
-    }).sort((a, b) => b.firstSeen.localeCompare(a.firstSeen));
-    return { day, total: listed.length, arrived };
+      return [{ passId: p.id, name: h.name, kind: p.kind as 'student' | 'manager', teamNumber: h.team.number!, teamName: h.team.name, firstSeen: first.scannedAt, gate: first.gate }];
+    }).sort(newest);
+    const coordinators = listed.flatMap((p) => {
+      const first = p.kind === 'coordinator' ? firstToday(p) : undefined;
+      return first ? [{ passId: p.id, name: this.holder(p).name, kind: 'coordinator' as const, teams: this.coordinated(p).teams, firstSeen: first.scannedAt, gate: first.gate }] : [];
+    }).sort(newest);
+    return { day, total: listed.length, arrived, coordinators };
   }
   async passPulseKey(eventId: string): Promise<string> {
     if (!this.host.userId() || !this.host.event(eventId) || !this.host.eventStaff(eventId)) throw forbidden('The pass reference is for event staff');

@@ -10,6 +10,8 @@ import { passAccounts } from './pass-accounts';
 import { measureClock } from './pass-reference';
 import { routeHref } from './router';
 import { spectatorOnly } from './spectator';
+import { fullTeamIds } from './staff';
+import { teamPicker } from './team-picker';
 
 export interface PassesDeps {
   /** Where the student's link points. The site's own address unless a test says otherwise. */
@@ -26,7 +28,8 @@ export interface PassesDeps {
 export async function passesScreen(ctx: Ctx, eventId: string, deps: PassesDeps = {}): Promise<HTMLElement> {
   const [event, roles, teams] = await Promise.all([ctx.api.getEvent(eventId), ctx.api.myRoles(eventId), ctx.api.listTeams(eventId)]);
   const staff = roles.some((r) => r.role === 'organiser' || r.role === 'chair');
-  const available = teams.filter((t) => staff || roles.some((r) => r.role === 'team_manager' && r.teamId === t.id));
+  const managed = fullTeamIds(roles);
+  const available = teams.filter((t) => staff || managed.includes(t.id));
   if (!event || spectatorOnly(roles) || !available.length) return notFound('Paddock Passes are available to your team and event organisers.', routeHref({ name: 'event', eventId }), 'Back to event');
 
   const ask = deps.confirm ?? ((q: string) => window.confirm(q)), make = deps.makePortrait ?? makePortrait;
@@ -40,14 +43,16 @@ export async function passesScreen(ctx: Ctx, eventId: string, deps: PassesDeps =
   const dropCards = () => { cards.forEach((c) => c.destroy()); cards.clear(); };
   ctx.onLeave(() => { alive = false; request++; closeShow?.(); dropCards(); });
 
-  const select = available.length > 1 ? h('select', { 'aria-label': 'Team' }, available.map((t) => h('option', { value: t.id }, `${t.number} · ${t.name}`))) : null;
+  // Several teams: the shared picker, which opens on the team chosen on the last page.
+  const picker = teamPicker(eventId, available, () => void load(true));
+  const select = picker.element?.querySelector('select') ?? null;
   const teamId = () => select?.value ?? available[0].id;
   const status = h('p', { class: 'passes-status', role: 'status', 'aria-live': 'polite' });
   const row = h('div', { class: 'passes-row', role: 'list', 'aria-label': 'Passes' }), panel = h('section', { class: 'passes-panel card stack' });
   const root = h('div', { class: 'stack stack--lg passes-page' },
     h('header', { class: 'stack' }, h('p', { class: 'eyebrow' }, 'RACE DAY / PADDOCK PASSES'), h('h1', null, 'Paddock Passes'),
       h('p', { class: 'lead' }, 'Digital ID cards for the team. Send each student their pass, or show it for them from this phone. Staff check passes at the entrance and around the venue.')),
-    select ? h('label', { class: 'field' }, h('span', { class: 'field__label' }, 'Team'), select) : null,
+    picker.element,
     status, row, panel);
 
   const when = (iso: string | null, withDay = false) => {
@@ -55,6 +60,8 @@ export async function passesScreen(ctx: Ctx, eventId: string, deps: PassesDeps =
     try { return new Intl.DateTimeFormat('en-GB', { timeZone: data.timezone, hour: '2-digit', minute: '2-digit', hour12: false, ...(withDay ? { day: 'numeric', month: 'short' } : {}) }).format(new Date(iso)); }
     catch { return ''; }
   };
+  /** What a manager's or a coordinator's pass is called in the page's words: "team manager" and "manager", or "coordinator" for both. */
+  const words = (p: TeamPass) => (p.kind === 'coordinator' ? { title: 'Coordinator', long: 'coordinator', short: 'coordinator' } : { title: 'Team manager', long: 'team manager', short: 'manager' });
   const refusal = (e: unknown) => (e instanceof ApiError && e.code === 'invalid' && e.message ? e.message : errorText(e));
   const act = async (label: string, work: () => Promise<void>) => {
     if (busy) return;
@@ -88,16 +95,16 @@ export async function passesScreen(ctx: Ctx, eventId: string, deps: PassesDeps =
       if (card) card.update(details);
       else { card = createPassCard(details, { tapToFlip: false, active: false, shader: deps.shader, now: clock }); cards.set(p.id, card); }
       card.el.removeAttribute('tabindex');
-      return h('div', { class: 'passes-row__item', role: 'listitem', tabindex: '0', 'data-pass': p.id, 'aria-label': `${p.name || 'Team manager'}, ${p.role}`,
+      return h('div', { class: 'passes-row__item', role: 'listitem', tabindex: '0', 'data-pass': p.id, 'aria-label': `${p.name || words(p).title}, ${p.role}`,
         onclick: () => choose(p.id), onkeydown: (e: KeyboardEvent) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); choose(p.id); } } }, card.el);
     }));
     row.hidden = data.passes.length === 0;
   }
 
   function statusLine(p: TeamPass): string {
-    if (p.kind === 'manager' && p.status === 'new') return p.mine
+    if (p.kind !== 'student' && p.status === 'new') return p.mine
       ? 'Your own pass. Send it to your phone so it works at the door without signal, or show it from here.'
-      : 'The team manager’s own pass. They can send it to their phone, or show it from this page.';
+      : `The ${words(p).long}’s own pass. They can send it to their phone, or show it from this page.`;
     if (p.status === 'claimed') return `On a phone since ${when(p.claimedAt, true)}.`;
     if (p.status === 'sent') return `Link sent at ${when(p.linkSentAt)}. Waiting to be opened.`;
     return 'Not sent yet.';
@@ -114,7 +121,7 @@ export async function passesScreen(ctx: Ctx, eventId: string, deps: PassesDeps =
       return;
     }
     const button = (label: string, style: string, run: () => void) => h('button', { type: 'button', class: `btn ${style}`, disabled: busy, onclick: run }, label);
-    const parts: Array<Node | null> = [h('h2', null, pass.name || 'Team manager'), h('p', { class: 'muted' }, `${pass.role} · ${statusLine(pass)}`)];
+    const parts: Array<Node | null> = [h('h2', null, pass.name || words(pass).title), h('p', { class: 'muted' }, `${pass.role} · ${statusLine(pass)}`)];
     if (pass.kind === 'student') {
       parts.push(h('div', { class: 'actions' }, button('Send to phone', 'btn--primary', () => void send(pass)), button('Show this pass', 'btn--secondary', () => void show(pass)),
         pass.status !== 'new' ? button('Reset pass', 'btn--ghost', () => void reset(pass)) : null));
@@ -125,7 +132,7 @@ export async function passesScreen(ctx: Ctx, eventId: string, deps: PassesDeps =
         const name = h('input', { type: 'text', maxlength: '100', autocomplete: 'name', value: pass.name });
         const file = h('input', { type: 'file', accept: 'image/*', capture: 'user', hidden: true, onchange: () => { const f = file.files?.[0]; file.value = ''; if (f) void photo(pass, f); } });
         parts.push(h('form', { class: 'passes-name', onsubmit: (e: Event) => { e.preventDefault(); void rename(pass, name.value); } },
-          h('label', { class: 'field' }, h('span', { class: 'field__label' }, pass.mine ? 'Your name, as it should appear on the pass' : 'The manager’s name on the pass'), name),
+          h('label', { class: 'field' }, h('span', { class: 'field__label' }, pass.mine ? 'Your name, as it should appear on the pass' : `The ${words(pass).short}’s name on the pass`), name),
           h('div', { class: 'actions' }, h('button', { type: 'submit', class: 'btn btn--secondary', disabled: busy }, 'Save name'),
             button(pass.portrait ? 'Change photo' : 'Add a photo', 'btn--ghost', () => file.click()), file)));
       }
@@ -133,7 +140,7 @@ export async function passesScreen(ctx: Ctx, eventId: string, deps: PassesDeps =
       const own = pass.mine || staff, named = pass.name !== '';
       const needsName = (b: HTMLButtonElement) => { if (!named) b.disabled = true; return b; };
       if (!named) parts.push(h('p', { class: 'passes-hint' }, pass.mine ? 'Add your name first. Your pass can be shown or sent once it has your name on it.'
-        : own ? 'Add the manager’s name first. The pass can be shown or sent once it has a name on it.' : 'This manager has not put their name on their pass yet, so it cannot be shown.'));
+        : own ? `Add the ${words(pass).short}’s name first. The pass can be shown or sent once it has a name on it.` : `This ${words(pass).short} has not put their name on their pass yet, so it cannot be shown.`));
       parts.push(h('div', { class: 'actions' },
         own ? needsName(button(pass.mine ? 'Send to my phone' : 'Send to their phone', 'btn--primary', () => void send(pass))) : null,
         needsName(button(pass.mine ? 'Show my pass' : 'Show this pass', own ? 'btn--secondary' : 'btn--primary', () => void show(pass))),
@@ -144,14 +151,14 @@ export async function passesScreen(ctx: Ctx, eventId: string, deps: PassesDeps =
   }
 
   function sendPanel(pass: TeamPass, url: string): HTMLElement {
-    const whose = pass.mine ? 'your' : `${pass.name || 'the team manager'}’s`, them = pass.kind === 'student' ? 'the student' : 'the manager';
+    const whose = pass.mine ? 'your' : `${pass.name || `the ${words(pass).long}`}’s`, them = pass.kind === 'student' ? 'the student' : `the ${words(pass).short}`;
     const canvas = h('canvas', { width: '330', height: '330', 'aria-label': `Code to scan with ${whose} phone` });
     drawLinkQr(canvas, url);
     const field = h('input', { type: 'text', readonly: true, value: url, 'aria-label': 'Pass link', onfocus: () => field.select() });
     const copy = h('button', { type: 'button', class: 'btn btn--secondary', onclick: async () => {
       try { await navigator.clipboard.writeText(url); status.textContent = 'Link copied.'; } catch { field.focus(); field.select(); status.textContent = 'Select the link and copy it.'; }
     } }, 'Copy link');
-    const share = typeof navigator.share === 'function' ? h('button', { type: 'button', class: 'btn btn--secondary', onclick: () => void navigator.share({ title: 'Paddock Pass', text: `${pass.name || 'Team manager'}’s Paddock Pass for ${event!.name}`, url }).catch(() => undefined) }, 'Share') : null;
+    const share = typeof navigator.share === 'function' ? h('button', { type: 'button', class: 'btn btn--secondary', onclick: () => void navigator.share({ title: 'Paddock Pass', text: `${pass.name || words(pass).title}’s Paddock Pass for ${event!.name}`, url }).catch(() => undefined) }, 'Share') : null;
     return h('div', { class: 'passes-send' },
       h('div', { class: 'passes-send__qr' }, canvas),
       h('div', { class: 'stack' },
@@ -161,13 +168,13 @@ export async function passesScreen(ctx: Ctx, eventId: string, deps: PassesDeps =
   }
 
   const send = (pass: TeamPass) => act('Making a link…', async () => {
-    if (pass.status === 'claimed' && !ask(`${pass.mine ? 'Your' : `${pass.name || 'The team manager'}’s`} pass is already on a phone. A new link takes it off that phone. Make a new link?`)) return;
+    if (pass.status === 'claimed' && !ask(`${pass.mine ? 'Your' : `${pass.name || `The ${words(pass).long}`}’s`} pass is already on a phone. A new link takes it off that phone. Make a new link?`)) return;
     const token = await ctx.api.passLink(pass.id);
     link = { passId: pass.id, url: passLinkUrl(origin, pass.id, token) };
     await load(false);
   });
   const reset = (pass: TeamPass) => act('Resetting the pass…', async () => {
-    if (!ask(`Reset ${pass.mine ? 'your' : `${pass.name || 'the team manager'}’s`} pass? It stops working on the phone that has it, and any link you sent is cancelled.`)) return;
+    if (!ask(`Reset ${pass.mine ? 'your' : `${pass.name || `the ${words(pass).long}`}’s`} pass? It stops working on the phone that has it, and any link you sent is cancelled.`)) return;
     await ctx.api.resetPass(pass.id);
     presenting.delete(pass.id); link = null;
     await load(false);
@@ -188,7 +195,7 @@ export async function passesScreen(ctx: Ctx, eventId: string, deps: PassesDeps =
     const signer = key, opener = document.activeElement as HTMLElement | null;
     const card = createPassCard(cardFor(data, pass), { shader: deps.shader, now: clock, code: () => codeAt(signer, pass.id, clock()) });
     const close = h('button', { type: 'button', class: 'passes-show__close' }, 'Close');
-    const overlay = h('div', { class: 'passes-show', role: 'dialog', 'aria-modal': 'true', 'aria-label': `${pass.name || 'Team manager'}’s pass` },
+    const overlay = h('div', { class: 'passes-show', role: 'dialog', 'aria-modal': 'true', 'aria-label': `${pass.name || words(pass).title}’s pass` },
       close, h('div', { class: 'passes-show__stage' }, card.el),
       h('p', { class: 'passes-show__hint' }, pass.kind === 'student' ? 'Tap the card for the entry code. The door will see it was shown by the team manager.' : 'Tap the card for your entry code.'));
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') shut(); };
@@ -260,7 +267,6 @@ export async function passesScreen(ctx: Ctx, eventId: string, deps: PassesDeps =
       if (best?.dataset.pass && best.dataset.pass !== selected) choose(best.dataset.pass, false);
     }, 140);
   }, { passive: true });
-  if (select) select.onchange = () => void load(true);
   await load(true);
   return root;
 }

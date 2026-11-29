@@ -188,6 +188,62 @@ describe('the Paddock Passes page', () => {
   });
 });
 
+describe('a coordinator’s pass on the Paddock Passes page', () => {
+  const COORD = 'coord@x.test';
+  async function withCoordinator() {
+    const w = await passWorld();
+    await w.api.signIn(PASS_EMAILS.org);
+    await w.api.importTeamAccounts(w.ev.id, ['1', '2'].map((team, i) => ({ row: i + 1, team, name: 'Priya Menon', email: COORD, role: 'coordinator' as const })), false);
+    await w.api.signIn(COORD); await w.api.claimInvitations();
+    return w;
+  }
+  const panel = (root: Element) => text(root.querySelector('.passes-panel')!);
+
+  it('is hers to name, send and show, listed first on each of her teams, with a team picker for the two', async () => {
+    const w = await withCoordinator();
+    const root = await open(w);
+    expect(root.querySelectorAll('select[data-team-picker]')).toHaveLength(1);
+    expect(names(root)).toEqual(['Coordinator', 'Team Manager', 'Asha Rao', 'Dev Shah']);   // hers first, saying what it is where the name goes; then the team's own manager
+    expect((root.querySelector('.passes-row__item .pass-card__role') as HTMLElement).hidden).toBe(true);
+    expect(text(root.querySelector('.passes-panel h2')!)).toBe('Coordinator');
+    expect(panel(root)).toContain('Add your name first. Your pass can be shown or sent once it has your name on it.');
+    expect(button(root, 'Show my pass').disabled).toBe(true);
+    expect(button(root, 'Send to my phone').disabled).toBe(true);
+    (root.querySelector('.passes-panel input[type="text"]') as HTMLInputElement).value = 'Priya Menon';
+    button(root, 'Save name').click(); await settle();
+    expect(names(root)).toEqual(['Priya Menon', 'Team Manager', 'Asha Rao', 'Dev Shah']);
+    expect(panel(root)).toContain('Coordinator · Your own pass.');
+    button(root, 'Send to my phone').click(); await settle();
+    const [id, token] = (root.querySelector('.passes-send input') as HTMLInputElement).value.split('#')[1].split('.');
+    expect((await w.api.claimPass(id, token)).card).toMatchObject({ kind: 'coordinator', name: 'Priya Menon', team: { number: null } });
+    const select = root.querySelector('select[data-team-picker]') as HTMLSelectElement;
+    select.value = w.t2.id; select.dispatchEvent(new Event('change')); await settle();
+    expect(names(root)[0]).toBe('Priya Menon');   // the same one pass on the other team
+  });
+
+  it('lets organisers name and send it for her, in words about a coordinator', async () => {
+    const w = await withCoordinator();
+    await w.api.signIn(PASS_EMAILS.org);
+    const root = await open(w);
+    await pick(root, 'Coordinator');
+    expect(panel(root)).toContain('Add the coordinator’s name first. The pass can be shown or sent once it has a name on it.');
+    expect(text(root.querySelector('.passes-panel label')!)).toBe('The coordinator’s name on the pass');
+    expect(button(root, 'Send to their phone').disabled).toBe(true);
+    (root.querySelector('.passes-panel input[type="text"]') as HTMLInputElement).value = 'Priya Menon';
+    button(root, 'Save name').click(); await settle();
+    expect(panel(root)).toContain('The coordinator’s own pass. They can send it to their phone, or show it from this page.');
+    button(root, 'Send to their phone').click(); await settle();
+    expect(text(root.querySelector('.passes-send')!)).toContain('Keep it between you and the coordinator.');
+  });
+
+  it('is never listed for a team’s own manager', async () => {
+    const w = await withCoordinator();
+    await w.api.signIn(PASS_EMAILS.mgr);
+    const root = await open(w);
+    expect(names(root)).toEqual(['Team Manager', 'Asha Rao', 'Dev Shah']);
+  });
+});
+
 describe('finding the pass pages', () => {
   const labels = (nav: Element) => [...nav.querySelectorAll('a')].map(text);
   it('lists them in the event menu for the people who can use them', async () => {

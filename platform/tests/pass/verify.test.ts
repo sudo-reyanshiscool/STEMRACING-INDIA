@@ -20,6 +20,15 @@ describe('checking a pass with no signal', () => {
     expect(got.result.holder).toEqual({ name: 'Asha Rao', role: 'Design Engineer', kind: 'student', team: { number: '007', name: 'Velocity' }, stream: { name: 'Blue', index: 0 }, portrait: 'AAAA' });
     expect(got.record).toEqual({ passId: ASHA, step: Math.floor(NOW / STEP_MS), result: 'genuine', presenter: false });
   });
+  it('shows an offline-checked coordinator with her teams, her student-only presenter code never counting for her', async () => {
+    const teams = [{ id: 't1', number: '012', name: 'Twelve', school: 'Hill School' }, { id: 't2', number: '014', name: 'Fourteen', school: 'Hill School' }];
+    const coordinator = entry({ id: LATE, kind: 'coordinator', name: 'Priya Menon', role: 'Coordinator', team: { number: null, name: 'Hill School' }, teams, stream: null, hasPortrait: false });
+    const withHer = { list: { ...list, passes: [...list.passes, coordinator] }, portraits: {} };
+    const got = await verifyOffline(withHer, await code(HOLDER, LATE), NOW);
+    expect(got.result.holder).toEqual({ name: 'Priya Menon', role: 'Coordinator', kind: 'coordinator', team: { number: null, name: 'Hill School' }, teams, stream: null, portrait: null });
+    const shown = await verifyOffline(withHer, await code(PRESENTER, LATE), NOW);
+    expect(shown.result).toMatchObject({ result: 'genuine', presenter: false });   // the presenter secret is a student's: a coordinator is never shown on someone's behalf
+  });
   it('accepts the window either side, and lower-case input', async () => {
     expect((await verifyOffline(cache, await code(HOLDER, ASHA, NOW - STEP_MS), NOW)).result.result).toBe('genuine');
     expect((await verifyOffline(cache, await code(HOLDER, ASHA, NOW + STEP_MS), NOW)).result.result).toBe('genuine');

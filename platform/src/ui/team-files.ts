@@ -7,6 +7,7 @@ import { h } from './dom';
 import { errorText, notFound } from './common';
 import { ApiError } from '../api';
 import { fullTeamIds } from './staff';
+import { teamPicker } from './team-picker';
 
 export async function teamFilesScreen(ctx: Ctx, eventId: string, portfoliosOnly=false, guideGate?: SubmissionGuideGate): Promise<HTMLElement> {
   const [event,roles,teams,allFiles]=await Promise.all([ctx.api.getEvent(eventId),ctx.api.myRoles(eventId),ctx.api.listTeams(eventId),ctx.api.listTeamFiles(eventId).catch((e):never[]=>{if(e instanceof ApiError&&e.code==='forbidden')return [];throw e;})]);
@@ -23,7 +24,9 @@ export async function teamFilesScreen(ctx: Ctx, eventId: string, portfoliosOnly=
   if(uploadTeams.length&&!event.resultsReleased) {
     const gate=guideGate??await submissionGuide(ctx,eventId);
     if(!guideGate)root.append(gate.element);
-    const team=h('select',{'aria-label':'Upload team'},uploadTeams.map(t=>h('option',{value:t.id},`${t.number} · ${t.name}`)));
+    // Several teams: the shared picker, which opens on the team chosen on the last page. One team keeps its own control.
+    const picker=teamPicker(eventId,uploadTeams,()=>undefined);
+    const team=(picker.element?.querySelector('select')??h('select',{'aria-label':'Upload team'},uploadTeams.map(t=>h('option',{value:t.id},`${t.number} · ${t.name}`)))) as HTMLSelectElement;
     const kind=h('select',{'aria-label':'File category'},Object.entries(FILE_KINDS).filter(([k])=>!portfoliosOnly||k!=='logo').map(([k,label])=>h('option',{value:k},label)));
     const file=h('input',{type:'file',accept:'.png,.svg','aria-label':'Choose team file',required:true});
     const guide=h('p',{class:'muted'},'PNG or self-contained SVG, up to 2 MB. Use high-resolution artwork.');
@@ -43,7 +46,7 @@ export async function teamFilesScreen(ctx: Ctx, eventId: string, portfoliosOnly=
         await ctx.api.uploadTeamFile(eventId,team.value,existing?.revision??0,input);if(alive)ctx.rerender();
       }catch(err){if(alive)status.textContent=errorText(err);}
       finally{if(alive)save.disabled=false;}
-    }},h('label',{class:'field'},h('span',{class:'field__label'},'Team'),team),h('label',{class:'field'},h('span',{class:'field__label'},'Category'),kind),h('label',{class:'field'},h('span',{class:'field__label'},'File'),file),guide,h('p',{class:'muted'},'Uploading replaces the existing file in this category. Published results lock uploads.'),save);
+    }},picker.element??h('label',{class:'field'},h('span',{class:'field__label'},'Team'),team),h('label',{class:'field'},h('span',{class:'field__label'},'Category'),kind),h('label',{class:'field'},h('span',{class:'field__label'},'File'),file),guide,h('p',{class:'muted'},'Uploading replaces the existing file in this category. Published results lock uploads.'),save);
     gate.guard(uploadForm);root.append(uploadForm);
   }
   if(staff && files.some(f=>f.kind==='logo')) {

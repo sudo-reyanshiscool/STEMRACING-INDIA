@@ -13,7 +13,7 @@ import type { Api, MfaEnrollResult, MfaFactor, MfaStatus, PlatformAccess, RoleRo
 import { ApiError } from './types';
 import { blankReview } from './review';
 import type { AccountImportResult, TeamAccount } from './team-accounts';
-import type { MyPass, TeamPasses } from './passes';
+import type { MyPass, PassArrivals, TeamPasses } from './passes';
 import {
   type CompulsoryAssetKey,
   type TeamColours,
@@ -834,7 +834,7 @@ export function createApiFromClient(sb: SupabaseClient<any, any, any>, options: 
     async doorList(eventId) { return ok(await guard(() => sb.rpc('door_list', { p_event: eventId }))); },
     async doorPortraits(eventId, after) { return ok(await guard(() => sb.rpc('door_portraits', { p_event: eventId, p_after: after ?? null, p_limit: 40 }))) ?? []; },
     async recordPassChecks(eventId, checks) { return Number(ok(await guard(() => sb.rpc('record_pass_checks', { p_event: eventId, p_checks: checks }))) ?? 0); },
-    async passArrivals(eventId) { return ok(await guard(() => sb.rpc('pass_arrivals', { p_event: eventId }))); },
+    async passArrivals(eventId) { const got = ok(await guard(() => sb.rpc('pass_arrivals', { p_event: eventId }))) as PassArrivals; return { ...got, coordinators: got.coordinators ?? [] }; },
     async passPulseKey(eventId) { return ok(await guard(() => sb.rpc('pass_pulse_key', { p_event: eventId }))) as string; },
     async passClock() { return Number(ok(await guard(() => sb.rpc('pass_now')))); },
   };

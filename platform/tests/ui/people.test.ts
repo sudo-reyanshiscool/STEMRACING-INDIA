@@ -27,6 +27,20 @@ describe('peopleScreen', () => {
     expect(t).toContain('Team 1');
   });
 
+  it('calls a team manager with the coordinator mark a Coordinator, in the people and the pending invitations', async () => {
+    const { api, ev } = await world();
+    await api.signIn(EMAILS.org);
+    await api.importTeamAccounts(ev.id, ['1', '2'].map((team, i) => ({ row: i + 1, team, name: 'Priya Menon', email: 'coord@x.test', role: 'coordinator' as const })), false);
+    const lines = async () => { const { ctx } = makeCtx(api); return [...(await peopleScreen(ctx, ev.id)).querySelectorAll('li')].map(text).filter((t) => t.includes('coord@x.test') && t.includes('· Team')); };
+    expect(await lines()).toEqual([expect.stringContaining('Coordinator · Team 1'), expect.stringContaining('Coordinator · Team 2')]);   // invited
+    await api.signIn('coord@x.test'); await api.claimInvitations(); await api.signIn(EMAILS.org);
+    expect(await lines()).toEqual([expect.stringContaining('Coordinator · Team 1'), expect.stringContaining('Coordinator · Team 2')]);   // signed in
+    expect((await lines()).join(' ')).not.toContain('Team manager');
+    // The team manager of Team 1 who is not a coordinator keeps the label.
+    const { ctx } = makeCtx(api);
+    expect(text(await peopleScreen(ctx, ev.id))).toContain('Team manager · Team 1');
+  });
+
   it('shows the panel choice only for judge roles and the team choice only for team managers', async () => {
     const { api, ev } = await world();
     await api.signIn(EMAILS.org);

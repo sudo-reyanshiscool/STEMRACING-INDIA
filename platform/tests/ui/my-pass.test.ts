@@ -120,6 +120,44 @@ describe('My ID card', () => {
     expect(button(root, 'Add to this phone')).toBeTruthy();
   });
 
+  describe('a coordinator', () => {
+    const COORD = 'coord@x.test';
+    async function coordinator(w: World, teams: string[]) {
+      await w.api.signIn(PASS_EMAILS.org);
+      await w.api.importTeamAccounts(w.ev.id, teams.map((team, i) => ({ row: i + 1, team, name: 'Priya Menon', email: COORD, role: 'coordinator' as const })), false);
+      await w.api.signIn(COORD); await w.api.claimInvitations();
+    }
+
+    it('asks for her name before the card, with the manager’s wording, and then shows one card for both her teams', async () => {
+      const w = await passWorld();
+      await coordinator(w, ['1', '2']);
+      const { root } = await open(w);
+      expect(root.querySelector('.pass-card')).toBeNull();
+      expect(button(root, 'Add to this phone')).toBeUndefined();
+      expect(text(root)).toContain('Add your name first. Your ID card appears once it has your name on it.');
+      (root.querySelector('input[type="text"]') as HTMLInputElement).value = ' Priya  Menon ';
+      button(root, 'Save name')!.click(); await settle();
+      expect(root.querySelectorAll('.pass-card')).toHaveLength(1);
+      expect(text(root.querySelector('.pass-card__name')!)).toBe('Priya Menon');
+      expect(text(root.querySelector('.pass-card__role')!)).toBe('Coordinator');
+      expect(text(root.querySelector('.pass-card__number')!)).toBe('1 2');
+      expect(text(root.querySelector('.pass-card__stream')!)).toBe('Coordinator');
+      expect(button(root, 'Add to this phone')).toBeTruthy();
+    });
+
+    it('adds her card to this phone through a single-use link to her own pass', async () => {
+      const w = await passWorld();
+      await coordinator(w, ['1']);
+      const mine = (await w.api.myPass(w.ev.id)).passes[0];
+      await w.api.setManagerPassName(mine.passId, 'Priya Menon');
+      const { root, go } = await open(w);
+      expect(text(root.querySelector('.pass-card__role')!)).toBe('Coordinator');
+      button(root, 'Add to this phone')!.click(); await settle();
+      const [id, token] = (go.mock.calls[0][0] as string).split('#')[1].split('.');
+      expect((await w.api.claimPass(id, token)).card).toMatchObject({ kind: 'coordinator', name: 'Priya Menon' });
+    });
+  });
+
   it('gives a team manager who is on the team list the student card and no separate manager card', async () => {
     const w = await passWorld();
     await w.api.signIn(PASS_EMAILS.org);

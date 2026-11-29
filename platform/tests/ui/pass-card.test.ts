@@ -82,6 +82,80 @@ describe('the pass card', () => {
     expect(q(make().el, 'pass-card__role').classList.contains('is-manager')).toBe(false);
   });
 
+  describe('a coordinator’s card', () => {
+    const team = (n: string, school = 'Hill School') => ({ id: `t${n}`, number: n, name: `Team ${n} name`, school });
+    const coordinator = (numbers: string[], over: Partial<PassCardData> = {}): Partial<PassCardData> => {
+      const teams = numbers.map((n) => team(n));
+      return { kind: 'coordinator', name: 'Priya Menon', role: 'Coordinator', teams,
+        team: numbers.length === 1 ? { number: numbers[0], name: teams[0].name, school: teams[0].school } : { number: null, name: 'Hill School', school: '' },
+        stream: numbers.length === 1 ? { name: 'Blue', index: 0 } : null,
+        activities: numbers.flatMap((n, i) => [{ title: `Racing ${n}`, kind: 'racing', start: `2026-12-12T0${6 + i}:00:00Z`, end: null, location: '', teamNumber: n }]),
+        ...over };
+    };
+
+    it('with one team is the student’s card with the role Coordinator', () => {
+      const { el } = make(coordinator(['007']));
+      expect(q(el, 'pass-card__role').textContent).toBe('Coordinator');
+      expect(q(el, 'pass-card__role').classList.contains('is-manager')).toBe(false);
+      expect(q(el, 'pass-card__number').textContent).toBe('007');
+      expect(q(el, 'pass-card__number').classList.contains('is-multi')).toBe(false);
+      expect(q(el, 'pass-card__label').textContent).toBe('Team 007');
+      expect(q(el, 'pass-card__team').textContent).toBe('Team 007 name');
+      expect(q(el, 'pass-card__stream').textContent).toBe('Blue');
+      expect(el.style.getPropertyValue('--pc-stream')).toBe(streamColour(0).fill);
+      expect(q(el, 'pass-card__back-top').textContent).toContain('Coordinator');
+      expect([...el.querySelectorAll('.pass-card__next li')].map((li) => li.textContent)).toEqual(['11:30Racing 007']);   // no team number in front: it is the one team's card
+    });
+
+    it('with two teams shows both numbers small, the school’s name line and a neutral band reading Coordinator', () => {
+      const { el } = make(coordinator(['012', '014']));
+      expect(q(el, 'pass-card__number').textContent).toBe('012 014');
+      expect(q(el, 'pass-card__number').classList.contains('is-multi')).toBe(true);
+      expect(q(el, 'pass-card__team').textContent).toBe('Hill School');
+      expect(q(el, 'pass-card__school').textContent).toBe('');
+      expect(q(el, 'pass-card__label').textContent).toBe('Teams 012, 014');
+      expect(q(el, 'pass-card__stream').textContent).toBe('Coordinator');
+      expect(el.style.getPropertyValue('--pc-stream')).toBe(streamColour(null).fill);
+      expect(q(el, 'pass-card__role').textContent).toBe('Coordinator');
+      expect(el.getAttribute('aria-label')).toBe('Priya Menon, Coordinator, teams 012, 014 Hill School. Press Enter to turn the card over.');
+    });
+
+    it('with five teams shows four numbers and then +1', () => {
+      const { el } = make(coordinator(['001', '002', '003', '004', '005']));
+      expect(q(el, 'pass-card__number').textContent).toBe('001 002 003 004 +1');
+      expect(q(el, 'pass-card__stream').textContent).toBe('Coordinator');
+      expect(q(el, 'pass-card__back-who').textContent).toContain('Teams 001, 002, 003, 004, 005');   // the back has room for all of them
+    });
+
+    it('lists the activities on the back with the team number in front', () => {
+      const { el } = make(coordinator(['012', '014']));
+      expect([...el.querySelectorAll('.pass-card__next li')].map((li) => li.textContent)).toEqual(['11:30012 · Racing 012', '12:30014 · Racing 014']);
+    });
+
+    it('says Coordinator where the name goes until she has put hers on it, and draws every kind of card with no team number to format', () => {
+      const { el } = make(coordinator(['012', '014'], { name: '' }));
+      expect(q(el, 'pass-card__name').textContent).toBe('Coordinator');
+      expect((q(el, 'pass-card__role') as HTMLElement).hidden).toBe(true);
+      expect(() => make(coordinator(['012', '014'], { teams: undefined }))).not.toThrow();   // an older server's card: still drawn
+      expect(() => make({ team: { number: null, name: 'Hill School', school: '' } })).not.toThrow();
+    });
+
+    it('cuts the foil number from the numbers in lines, not from one line too small to read', async () => {
+      const drawn: string[] = [];
+      const real = document.createElement.bind(document);
+      vi.spyOn(document, 'createElement').mockImplementation(((tag: string) => {
+        const el = real(tag);
+        if (tag === 'canvas') (el as HTMLCanvasElement).getContext = (() => ({ fillRect() {}, measureText: () => ({ width: 100 }), save() {}, restore() {}, translate() {}, scale() {}, beginPath() {}, arc() {}, clip() {}, stroke() {}, fill() {},
+          fillText: (text: string) => { drawn.push(text); }, set font(_v: string) {}, set fillStyle(_v: string) {}, set textAlign(_v: string) {}, set globalCompositeOperation(_v: string) {}, set strokeStyle(_v: string) {}, set lineWidth(_v: number) {}, set lineJoin(_v: string) {} })) as never;
+        return el;
+      }) as typeof document.createElement);
+      (globalThis as { Path2D?: unknown }).Path2D = class {};
+      const { drawMask } = await import('../../src/pass/card/mask');
+      drawMask('001 002\n003 004\n+1', null);
+      expect(drawn.slice(0, 3)).toEqual(['001 002', '003 004', '+1']);
+    });
+  });
+
   it('says the stream is to be announced when the team has none', () => {
     expect(q(make({ stream: null }).el, 'pass-card__stream').textContent).toBe('Stream to be announced');
   });

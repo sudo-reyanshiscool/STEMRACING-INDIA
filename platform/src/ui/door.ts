@@ -35,6 +35,9 @@ const ADVICE: Partial<Record<Shown, string>> = {
   unlisted: 'It may have been issued or sent again since this phone’s door list was saved. Go online to check it, or ask an organiser with signal.',
   'no-list': 'Find signal to check this pass. Next time you have signal, save the door list on this phone so checks work without it.',
 };
+/** "Team 012" for one team, "Teams 012, 014" for several. A coordinator's numbers come from her list of teams, which an older server may not send. */
+const teamsText = (numbers: string[]): string => `${numbers.length === 1 ? 'Team' : 'Teams'} ${numbers.join(', ')}`;
+const numbersOf = (who: { team: { number: string | null }; teams?: Array<{ number: string }> }): string[] => (who.teams?.length ? who.teams.map((t) => t.number) : who.team.number ? [who.team.number] : []);
 const GATE = 'stem-racing-india-door-gate', DEVICE = 'stem-racing-india-door-device';
 const uuid = () => crypto.randomUUID();
 const remembered = (key: string, make: () => string): string => {
@@ -71,11 +74,14 @@ export async function doorScreen(ctx: Ctx, eventId: string, deps: DoorDeps = {})
   function show(kind: Shown, result?: PassCheckResult, detail?: string): void {
     const who = result?.holder, parts: Array<Node | null> = [h('p', { class: 'door-result__mark', 'aria-hidden': 'true' }, MARK[kind]), h('h2', null, HEADING[kind])];
     if (who) {
-      const colour = streamColour(who.stream?.index ?? null);
+      const colour = streamColour(who.stream?.index ?? null), coordinator = who.kind === 'coordinator';
+      // A coordinator with several teams has no one stream, and her teams are told by number.
+      const stream = coordinator && !who.stream && numbersOf(who).length !== 1 ? null
+        : h('span', { class: 'door-result__stream', style: `background:${colour.fill};color:${colour.ink}` }, who.stream?.name ?? 'Stream to be announced');
       parts.push(h('div', { class: 'door-result__who' },
         who.portrait ? h('img', { src: `data:image/jpeg;base64,${who.portrait}`, alt: `Portrait of ${who.name}` }) : h('div', { class: 'door-result__no-photo' }, 'No portrait'),
-        h('div', { class: 'stack' }, h('strong', { class: 'door-result__name' }, who.name || 'Team manager'), h('span', null, who.role), h('span', null, `Team ${who.team.number} · ${who.team.name}`),
-          h('span', { class: 'door-result__stream', style: `background:${colour.fill};color:${colour.ink}` }, who.stream?.name ?? 'Stream to be announced'))));
+        h('div', { class: 'stack' }, h('strong', { class: 'door-result__name' }, who.name || (coordinator ? 'Coordinator' : 'Team manager')), h('span', null, who.role),
+          h('span', null, coordinator ? (numbersOf(who).length ? teamsText(numbersOf(who)) : who.team.name) : `Team ${who.team.number} · ${who.team.name}`), stream)));
       if (result?.presenter) parts.push(h('p', { class: 'door-result__note' }, 'Shown by the team manager, on the student’s behalf.'));
       if (result?.firstSeenToday) parts.push(h('p', { class: 'door-result__note' }, `First seen today at ${time(result.firstSeenToday)}.`));
     }
@@ -195,10 +201,14 @@ export async function doorScreen(ctx: Ctx, eventId: string, deps: DoorDeps = {})
     if (!alive) return;
     const teams = new Map<string, PassArrivals['arrived']>();
     for (const a of got?.arrived ?? []) { const key = `${a.teamNumber} · ${a.teamName}`; teams.set(key, [...(teams.get(key) ?? []), a]); }
+    // Coordinators belong to no one team, so they have a group of their own after the teams.
+    const coordinators = got?.coordinators ?? [];
+    const groups = [...[...teams].sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true })).map(([team, people]) =>
+      h('li', null, h('strong', null, `Team ${team}`), h('ul', null, people.map((p) => h('li', null, `${p.name || 'Team manager'} · ${time(p.firstSeen)}${p.gate ? ` · ${p.gate}` : ''}`))))),
+      ...(coordinators.length ? [h('li', null, h('strong', null, 'Coordinators'), h('ul', null, coordinators.map((c) => h('li', null, `${c.name || 'Coordinator'} · ${teamsText(c.teams.map((t) => t.number))} · ${time(c.firstSeen)}${c.gate ? ` · ${c.gate}` : ''}`))))] : [])];
     arrivals.replaceChildren(...[h('h2', null, 'Arrivals'),
-      got ? h('p', { class: 'door-arrivals__count' }, h('strong', null, `${got.arrived.length} of ${got.total}`), ' checked in today') : h('p', { class: 'muted' }, fault || 'Arrivals need signal.'),
-      got && teams.size ? h('ul', { class: 'door-arrivals__list' }, [...teams].sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true })).map(([team, people]) =>
-        h('li', null, h('strong', null, `Team ${team}`), h('ul', null, people.map((p) => h('li', null, `${p.name || 'Team manager'} · ${time(p.firstSeen)}${p.gate ? ` · ${p.gate}` : ''}`)))))) : null,
+      got ? h('p', { class: 'door-arrivals__count' }, h('strong', null, `${got.arrived.length + coordinators.length} of ${got.total}`), ' checked in today') : h('p', { class: 'muted' }, fault || 'Arrivals need signal.'),
+      got && groups.length ? h('ul', { class: 'door-arrivals__list' }, groups) : null,
       h('div', { class: 'actions' }, h('button', { type: 'button', class: 'btn btn--ghost', onclick: () => void loadArrivals() }, 'Refresh arrivals'))].filter((n) => n !== null));
   }
 

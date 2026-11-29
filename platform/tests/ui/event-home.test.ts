@@ -20,6 +20,27 @@ describe('eventHomeScreen', () => {
     expect(await tiles(EMAILS.mgr)).toEqual(['My ID card', 'My Schedule', 'Submissions', 'Team files', 'Team feedback', 'Results', 'Team branding', 'Paddock Passes']);
   });
 
+  it('says "You are: Coordinator" once for a coordinator of two teams who also holds a staff role', async () => {
+    const { api, ev } = await world();
+    await api.signIn(EMAILS.org);
+    await api.importTeamAccounts(ev.id, ['1', '2'].map((team, i) => ({ row: i + 1, team, name: 'Priya Menon', email: 'coord@x.test', role: 'coordinator' as const })), false);
+    await api.invite(ev.id, { email: 'coord@x.test', name: 'Priya Menon', role: 'judge', panel: 'verbal' });
+    await api.signIn('coord@x.test'); await api.claimInvitations();
+    const meta = text((await eventHomeScreen(makeCtx(api).ctx, ev.id)).querySelector('.masthead__meta')!);
+    expect(meta).toContain('Coordinator');
+    expect(meta.match(/Coordinator/g)).toHaveLength(1);
+    expect(meta).not.toContain('Team manager');
+  });
+
+  it('gives a coordinator the team garage, with her Paddock Passes and ID card', async () => {
+    const { api, ev } = await world();
+    await api.signIn(EMAILS.org);
+    await api.importTeamAccounts(ev.id, ['1', '2'].map((team, i) => ({ row: i + 1, team, name: 'Priya Menon', email: 'coord@x.test', role: 'coordinator' as const })), false);
+    await api.signIn('coord@x.test'); await api.claimInvitations();
+    const el = await eventHomeScreen(makeCtx(api).ctx, ev.id);
+    expect([...el.querySelectorAll('a.tile')].map((a) => text(a.querySelector('h3')!))).toEqual(expect.arrayContaining(['My ID card', 'Paddock Passes']));
+  });
+
   it('shows anonymous visitors only the results tile for released events', async () => {
     const { api, ev } = await world();
     const { ctx } = makeCtx(api);

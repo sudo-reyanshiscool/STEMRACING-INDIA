@@ -30,6 +30,8 @@
 .pass-card__number { position: absolute; right: 5.5%; top: 17%; max-width: 47%; font: italic 700 23.4cqw/1 "Magistral", "Arial Narrow", Arial, sans-serif; white-space: nowrap;
   background: conic-gradient(from calc(var(--pc-tilt) * 200deg + 40deg) at 50% 50%, #f4f5f7, #9aa0ad, #e9e4f2, #8f96a3, #e3efe9, #f4f5f7); -webkit-background-clip: text; background-clip: text; color: transparent; }
 .pass-card__number.is-long { font-size: 15cqw; top: 20%; }
+/* A coordinator's team numbers: smaller, in short lines on the right. */
+.pass-card__number.is-multi { font-size: 10cqw; line-height: 1.02; top: 17.5%; white-space: normal; text-align: right; width: 47%; max-width: 47%; }
 .pass-card__track, .pass-card__patch i { -webkit-mask: url("/brand/track-shape-pink.svg") center / contain no-repeat; mask: url("/brand/track-shape-pink.svg") center / contain no-repeat; }
 .pass-card__track { position: absolute; left: 45%; top: 46.5%; width: 63%; aspect-ratio: 801 / 878; background: linear-gradient(120deg, #f4f5f7, #8f96a3); opacity: .13; }
 .pass-card__patch { position: absolute; left: 73%; top: 41.5%; width: 27.2%; aspect-ratio: 1; transform: translate(-50%, -50%); border-radius: 50%; display: grid; place-items: center;

@@ -2,7 +2,7 @@ import type {RoleRow} from '../api';
 import type {Route} from './router';
 import type {Ctx} from './ctx';
 import {h} from './dom';
-import {ROLE_LABEL,PANEL_LABEL} from './labels';
+import {roleLabel,PANEL_LABEL} from './labels';
 export const spectatorOnly=(roles:RoleRow[])=>roles.length>0&&roles.every(r=>r.role==='spectator');
 export const SPECTATOR_PAGES:Array<[string,Route['name']]>=[['Event','event'],['Team branding','branding'],['Scheduling & Streams','schedule'],['Teams','teams'],['Media Assets','media'],['People','people'],['Draw lots','draw'],['Communications','communications'],['Scores','scores'],['Race control','racing'],['Moderation','moderate'],['Rankings','rankings'],['Submissions','submissions'],['Team files','team-files'],['Team feedback','team-feedback'],['Results','results']];
 export async function spectatorReadScreen(ctx:Ctx,eventId:string,page:Route['name']):Promise<HTMLElement>{
@@ -15,7 +15,7 @@ export async function spectatorReadScreen(ctx:Ctx,eventId:string,page:Route['nam
   rows.append(...teams.map(t=>card(`${t.number} · ${t.name}`,t.school,contacts.find(c=>c.teamId===t.id)?.managerEmail)));
  }else if(page==='people'){
   const [people,invites]=await Promise.all([ctx.api.listRoles(eventId),ctx.api.listInvitations(eventId)]);
-  rows.append(h('h2',null,'People'),...people.map(p=>card(p.name||p.email||'Account',ROLE_LABEL[p.role],p.panel?PANEL_LABEL[p.panel]:null,p.name?p.email:null)),h('h2',null,'Pending invitations'),...invites.map(i=>card(i.name||i.email,ROLE_LABEL[i.role],i.name?i.email:null)));
+  rows.append(h('h2',null,'People'),...people.map(p=>card(p.name||p.email||'Account',roleLabel(p),p.panel?PANEL_LABEL[p.panel]:null,p.name?p.email:null)),h('h2',null,'Pending invitations'),...invites.map(i=>card(i.name||i.email,roleLabel(i),i.name?i.email:null)));
  }else if(page==='communications'){
   const messages=await ctx.api.listBroadcasts(eventId);rows.append(...messages.map(m=>card(m.subject,m.body,`${m.recipientCount} recipients`,m.senderEmail)));
  }else if(page==='team-feedback'){

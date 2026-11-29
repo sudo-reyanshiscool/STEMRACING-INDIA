@@ -3,17 +3,22 @@ import {buildBrandingArchive,buildTeamBrandingPdf,buildEventBrandingArchive,even
 import {h} from './dom';
 import {errorText,notFound} from './common';
 import {routeHref} from './router';
+import {fullTeamIds} from './staff';
+import {teamPicker} from './team-picker';
 
 export async function teamBrandingScreen(ctx:Ctx,eventId:string):Promise<HTMLElement>{
  const [event,roles,teams]=await Promise.all([ctx.api.getEvent(eventId),ctx.api.myRoles(eventId),ctx.api.listTeams(eventId)]);
  const staff=roles.some(r=>['organiser','chair','spectator'].includes(r.role));
- const available=teams.filter(t=>staff||roles.some(r=>r.role==='team_manager'&&r.teamId===t.id));
+ const managed=fullTeamIds(roles);
+ const available=teams.filter(t=>staff||managed.includes(t.id));
  if(!event||!available.length)return notFound('Team branding is available to your team and event organisers.');
  let alive=true,request=0;let bulkController:AbortController|null=null;ctx.onLeave(()=>{alive=false;request++;bulkController?.abort();});
  const root=h('div',{class:'stack stack--lg branding-page'},h('header',{class:'stack'},h('p',{class:'eyebrow'},'TEAM IDENTITY / BRANDING'),h('h1',null,'Your team. In full colour.'),h('p',{class:'lead'},'A living branding profile, automatically assembled from your latest submitted assets.')));
- const select=h('select',{'aria-label':'Branding team'},available.map(t=>h('option',{value:t.id},`${t.number} · ${t.name}`)));
+ // Several teams: the shared picker, which opens on the team chosen on the last page. One team keeps its own control.
+ const picker=teamPicker(eventId,available,()=>void render());
+ const select=(picker.element?.querySelector('select')??h('select',{'aria-label':'Branding team'},available.map(t=>h('option',{value:t.id},`${t.number} · ${t.name}`)))) as HTMLSelectElement;
  const body=h('div',{class:'stack stack--lg'}),status=h('p',{role:'status','aria-live':'polite'});
- root.append(h('label',{class:'field'},h('span',{class:'field__label'},'Team'),select),status,body);
+ root.append(picker.element??h('label',{class:'field'},h('span',{class:'field__label'},'Team'),select),status,body);
  const save=(bytes:BlobPart,name:string,type:string)=>{const url=URL.createObjectURL(new Blob([bytes],{type}));h('a',{href:url,download:name}).click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
  const allDownload=h('button',{type:'button',class:'btn btn--ghost'},'Download all team branding');
  const graphicsDownload=h('button',{type:'button',class:'btn btn--primary'},'Export graphics package (Excel + assets)');
@@ -59,7 +64,7 @@ export async function teamBrandingScreen(ctx:Ctx,eventId:string):Promise<HTMLEle
      if(['image/png','image/jpeg'].includes(a.mime)){const preview=h('button',{type:'button',class:'btn btn--ghost'},'Preview image');preview.onclick=async()=>{preview.disabled=true;try{const f=await ctx.api.downloadTeamBrandAsset(eventId,p.team.id,a.key,p.version);if(alive&&current===request){card.append(h('img',{src:`data:${a.mime};base64,${f.base64}`,alt:a.label,class:'branding-asset-preview'}));preview.remove();}}catch(err){if(alive)status.textContent=errorText(err);preview.disabled=false;}};card.append(preview);}return card;})):h('p',{class:'muted'},'Upload your team assets in Submissions to populate this profile.')));
   }catch(err){if(alive&&current===request)status.textContent=errorText(err);}
  };
- select.onchange=render;await render();return root;
+ if(!picker.element)select.onchange=render;await render();return root;
 }
 function palette(p:TeamBrandingProfile):HTMLElement{
  return h('section',{class:'stack'},h('h2',null,'Signature colours'),p.colours?h('div',{class:'branding-palette'},(['primary','secondary','accent'] as const).map(key=>h('div',{class:'branding-swatch'},h('div',{class:'branding-swatch__colour',style:`background:${/^#[0-9a-f]{6}$/i.test(p.colours![key])?p.colours![key]:'#ddd'}`}),h('strong',null,key[0].toUpperCase()+key.slice(1)),h('code',null,p.colours![key])))):h('p',{class:'muted'},'Your primary, secondary and accent colours have not been submitted.'));

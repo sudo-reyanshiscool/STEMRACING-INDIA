@@ -2,6 +2,7 @@ import type { Ctx } from './ctx';
 import type { TeamRow, TeamPhoto } from '../api';
 import { checkResolution, PHOTO_MAX_BYTES, RECOMMENDED_WIDTH, RECOMMENDED_HEIGHT } from '../api';
 import { h } from './dom';
+import { teamPicker } from './team-picker';
 import {submissionErrorText as errorText,validateSubmission,SubmissionValidationError} from './submission-errors';
 import {readSubmissionFile} from './submission-file';
 import {validatePhotoUpload,extractDimensions} from '../api/team-photos';
@@ -55,24 +56,25 @@ export async function teamPhotoUploadSection(
     return container;
   }
 
-  // Active selected team
-  let currentTeamId = uploadTeams[0].id;
-  const teamSelect = h(
+  // Active selected team. With several teams the shared picker chooses, and opens on the team chosen on the last page.
+  const picker = teamPicker(eventId, uploadTeams, (id) => { currentTeamId = id; renderCurrentState(); });
+  let currentTeamId = picker.current;
+  const teamSelect = (picker.element?.querySelector('select') ?? h(
     'select',
     { 'aria-label': 'Select team for photograph upload' },
     uploadTeams.map((t) => h('option', { value: t.id, selected: t.id === currentTeamId }, `${t.number} · ${t.name}`)),
-  ) as HTMLSelectElement;
+  )) as HTMLSelectElement;
 
   const currentPhotoHolder = h('div', { class: 'stack' });
-  if (uploadTeams.length > 1) {
-    container.append(h('label', { class: 'field' }, h('span', { class: 'field__label' }, 'Team'), teamSelect));
-  }
+  if (picker.element) container.append(picker.element);
   container.append(currentPhotoHolder);
 
-  teamSelect.onchange = () => {
-    currentTeamId = teamSelect.value;
-    renderCurrentState();
-  };
+  if (!picker.element) {
+    teamSelect.onchange = () => {
+      currentTeamId = teamSelect.value;
+      renderCurrentState();
+    };
+  }
 
   function renderCurrentState() {
     currentPhotoHolder.replaceChildren();
