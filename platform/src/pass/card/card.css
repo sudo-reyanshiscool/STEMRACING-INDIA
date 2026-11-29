@@ -12,6 +12,10 @@
 /* Outside the turning body: inside it, a shadow set behind the front would land in front of the entry side once the card is turned over. */
 .pass-card__shadow { position: absolute; inset: 7% 5% -3%; border-radius: 8cqw; background: #000; filter: blur(5cqw); opacity: .55; pointer-events: none; }
 .pass-card__face { position: absolute; inset: 0; border-radius: inherit; overflow: hidden; backface-visibility: hidden; -webkit-backface-visibility: hidden; background: var(--pc-face); box-shadow: inset 0 0 0 1px var(--pc-edge); }
+/* Safari hides the far side of a face only when the face has a turn of its own. Without this one an iPhone shows the
+   front mirrored over the entry code once the card is turned over. With it, Safari stops cutting the foil and the stream
+   strip to the rounded corners, so the front is cut to them here as well. */
+.pass-card__face--front { transform: rotateY(0deg); clip-path: inset(0 round 5.2cqw); }
 .pass-card__face--back { transform: rotateY(180deg); display: grid; grid-template-rows: auto 1fr auto; padding: 6.5% 7% 5.5%; gap: 3cqw; }
 .pass-card__fx-host { position: absolute; inset: 0; }
 .pass-card__fx { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
