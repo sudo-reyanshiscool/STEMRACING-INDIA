@@ -7,7 +7,12 @@ import { ApiError } from './types';
 
 export type AccountKind = 'member' | 'manager' | 'coordinator';
 /** accountId is null for a coordinator and for a team manager with no account row. passId is the student pass the account is matched to. */
-export interface TeamAccount { accountId: string | null; teamId: string; kind: AccountKind; name: string; email: string; signedIn: boolean; passId: string | null }
+/**
+ * One person on a team's side. `email` is null on a row with no account (a coordinator or a team manager) when the
+ * reader is not event staff: a team manager reads the addresses of their team's accounts and their own, not the others'.
+ * `passId` is the live student pass an account holds, or null.
+ */
+export interface TeamAccount { accountId: string | null; teamId: string; kind: AccountKind; name: string; email: string | null; signedIn: boolean; passId: string | null }
 export interface AccountImportRow { row: number; team: string; name: string; email: string; role: '' | AccountKind }
 export interface AccountImportResult {
   added: number; changed: number; unchanged: number;
@@ -56,7 +61,7 @@ export function listAccounts(w: AccountsWorld, teamId?: string): TeamAccount[] {
   const no = (id: string) => w.teams.find((t) => t.id === id)?.number ?? '';
   const num = (id: string) => (/^[0-9]{1,9}$/.test(no(id)) ? Number(no(id)) : Infinity);
   people.sort((a, b) => num(a.teamId) - num(b.teamId) || (no(a.teamId) < no(b.teamId) ? -1 : no(a.teamId) > no(b.teamId) ? 1 : 0) || a.order - b.order
-    || (a.name.toLowerCase() < b.name.toLowerCase() ? -1 : a.name.toLowerCase() > b.name.toLowerCase() ? 1 : 0) || (a.email < b.email ? -1 : a.email > b.email ? 1 : 0));
+    || (a.name.toLowerCase() < b.name.toLowerCase() ? -1 : a.name.toLowerCase() > b.name.toLowerCase() ? 1 : 0) || ((a.email ?? '') < (b.email ?? '') ? -1 : (a.email ?? '') > (b.email ?? '') ? 1 : 0));
   return people.map(({ order: _order, ...person }) => person);
 }
 

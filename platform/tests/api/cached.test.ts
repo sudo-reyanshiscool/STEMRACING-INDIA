@@ -16,6 +16,8 @@ function fake() {
     claimInvitations: vi.fn(async () => 0),
     downloadTeamFile: vi.fn(async () => ({ base64: 'x' })),
     getRacingSetup: vi.fn(async () => { throw new Error('offline'); }),
+    myPass: vi.fn(async () => ({ state: 'ready', passes: [] })),
+    myPassLink: vi.fn(async () => 'a'.repeat(64)),
   };
   const api = withRequestCache(source as unknown as Api, () => clock);
   return { api, source, calls, release: () => gate.splice(0).forEach((r) => r()), tick: (ms: number) => { clock += ms; },
@@ -104,5 +106,17 @@ describe('withRequestCache', () => {
     await f.api.myRoles('e');
     expect(f.source.myRoles).toHaveBeenCalledTimes(1);
     expect(f.api.myRoles).toBe(f.api.myRoles);
+  });
+
+  it('passes My ID card and its links straight through: never shared, never kept, never clearing anything', async () => {
+    const f = fake();
+    await f.api.myRoles('e');
+    await Promise.all([f.api.myPass('e'), f.api.myPass('e')]);
+    await f.api.myPass('e');
+    await Promise.all([f.api.myPassLink('p'), f.api.myPassLink('p')]);
+    expect(f.source.myPass).toHaveBeenCalledTimes(3);
+    expect(f.source.myPassLink).toHaveBeenCalledTimes(2);
+    await f.api.myRoles('e');
+    expect(f.source.myRoles).toHaveBeenCalledTimes(1);
   });
 });

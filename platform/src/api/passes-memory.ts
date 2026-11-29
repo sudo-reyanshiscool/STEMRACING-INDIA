@@ -181,7 +181,8 @@ export class MemoryPasses {
       const existing = mine().find((p) => p.kind === 'student' && p.memberId === m.id);
       if (existing) { existing.nameKey = key; existing.sourceHash = hash; existing.orphanedAt = null; continue; }
       const orphans = mine().filter((p) => p.kind === 'student' && !live.has(p.memberId!));
-      const hit = orphans.find((p) => !!m.photoBase64 && p.sourceHash === hash) ?? orphans.find((p) => key !== '' && p.nameKey === key);
+      // A pass an account holds follows only its name: a portrait alone could hand it to someone else (0063).
+      const hit = orphans.find((p) => !!m.photoBase64 && p.sourceHash === hash && !p.accountId) ?? orphans.find((p) => key !== '' && p.nameKey === key);
       if (hit) { hit.memberId = m.id; hit.nameKey = key; hit.sourceHash = hash; hit.orphanedAt = null; }
       else this.passes.push({ id: uuid(), eventId, teamId, kind: 'student', memberId: m.id, userId: null, holderName: '', nameKey: key, sourceHash: hash, portrait: null, portraitHash: null,
         token: null, holder: null, presenter: null, linkSentAt: null, claimedAt: null, created: ++this.seq, orphanedAt: null, accountId: null });
@@ -191,14 +192,14 @@ export class MemoryPasses {
     const coordinators = new Set(this.host.coordinators(eventId).filter((c) => c.teamIds.includes(teamId)).map((c) => c.userId));
     for (const userId of managers) if (!coordinators.has(userId) && !mine().some((p) => p.kind === 'manager' && p.userId === userId))
       this.passes.push(blank(eventId, teamId, 'manager', userId, null, ++this.seq));
-    // A pass whose member has gone is refused from now on. One that reached a phone, or has a link out, is kept a week.
+    // A pass whose member has gone is refused from now on. One that reached a phone, has a link out or is held by an account is kept a week.
     const now = this.now(), orphan = (p: Pass) => p.kind === 'student' && !live.has(p.memberId!);
     for (const p of mine()) if (orphan(p) && p.orphanedAt === null) p.orphanedAt = now;
     // A manager who is removed takes with them whatever they were showing on the team's behalf.
     if (mine().some((p) => p.kind === 'manager' && !managers.includes(p.userId!))) for (const p of mine()) if (p.kind === 'student') p.presenter = null;
     this.match(eventId, teamId);
     const gone = new Set(mine().filter((p) => (p.kind === 'student'
-      ? orphan(p) && ((p.holder === null && p.token === null) || now - p.orphanedAt! > ORPHAN_DAYS * 86_400_000) : opened && !managers.includes(p.userId!))).map((p) => p.id));
+      ? orphan(p) && ((p.holder === null && p.token === null && !p.accountId) || now - p.orphanedAt! > ORPHAN_DAYS * 86_400_000) : opened && !managers.includes(p.userId!))).map((p) => p.id));
     this.passes = this.passes.filter((p) => !gone.has(p.id));
     this.checks = this.checks.filter((c) => !gone.has(c.passId));
   }
@@ -207,7 +208,10 @@ export class MemoryPasses {
     const hand = this.hands.get(a.id);
     return hand && hand.name === a.name && hand.email === a.email ? hand : undefined;
   }
-  /** Matches students' accounts to their passes by name, ignoring case and spacing, where there is no doubt. A hand match or unmatch is left alone. */
+  /**
+   * Matches students' accounts to their passes by name, ignoring case and spacing, where there is no doubt. A hand match
+   * or unmatch is left alone. An account whose pass is orphaned counts as unmatched, and lets go of it when matched to a live one (0063).
+   */
   private match(eventId: string, teamId: string): void {
     const accounts = this.host.accounts(eventId, teamId);
     const students = () => this.passes.filter((p) => p.eventId === eventId && p.teamId === teamId && p.kind === 'student');
@@ -215,12 +219,15 @@ export class MemoryPasses {
       const a = p.accountId ? accounts.find((x) => x.id === p.accountId) : undefined;
       if (p.accountId && (!a || (!this.hand(a) && nameKey(a.name) !== p.nameKey))) p.accountId = null;
     }
-    const held = (a: StoredAccount) => students().some((p) => p.accountId === a.id);
+    const held = (a: StoredAccount) => students().some((p) => p.accountId === a.id && p.orphanedAt === null);
     for (const p of students()) {
-      if (p.accountId || !p.nameKey) continue;
+      if (p.accountId || !p.nameKey || p.orphanedAt !== null) continue;
       const sameAccounts = accounts.filter((a) => !held(a) && nameKey(a.name) === p.nameKey);
-      const samePasses = students().filter((q) => !q.accountId && q.nameKey === p.nameKey);
-      if (sameAccounts.length === 1 && samePasses.length === 1 && !this.hand(sameAccounts[0])) p.accountId = sameAccounts[0].id;
+      const samePasses = students().filter((q) => !q.accountId && q.orphanedAt === null && q.nameKey === p.nameKey);
+      if (sameAccounts.length === 1 && samePasses.length === 1 && !this.hand(sameAccounts[0])) {
+        for (const q of students()) if (q.accountId === sameAccounts[0].id) q.accountId = null;
+        p.accountId = sameAccounts[0].id;
+      }
     }
   }
   /** The database brings passes in line whenever a team's members or managers change. Here that happens on the way in. */
@@ -239,9 +246,14 @@ export class MemoryPasses {
   private superseded(p: Pass): boolean {
     if (p.kind !== 'manager' || !p.userId) return false;
     const email = this.host.emailOf(p.eventId, p.userId);
-    return !!email && this.passes.some((q) => q.eventId === p.eventId && q.teamId === p.teamId && q.kind === 'student' && !!q.accountId && this.host.account(q.accountId)?.email === email);
+    return !!email && this.passes.some((q) => q.eventId === p.eventId && q.teamId === p.teamId && q.kind === 'student' && q.orphanedAt === null && !!q.accountId && this.host.account(q.accountId)?.email === email);
   }
 
+  /** A coordinator's row on the Paddock Passes page carries what her own card shows, as the page's team is only one of hers. */
+  private ownCard(p: Pass): NonNullable<TeamPass['card']> {
+    const { team, teams, stream, activities } = this.card(p);
+    return { team, teams, stream, activities };
+  }
   async teamPasses(eventId: string, teamId: string): Promise<TeamPasses> {
     this.teamAccess(eventId, teamId); this.sync(eventId, teamId);
     const e = this.host.event(eventId)!, t = this.host.team(eventId, teamId)!, s = this.schedule(eventId, teamId), order = this.host.members(eventId, teamId).map((m) => m.id);
@@ -252,7 +264,7 @@ export class MemoryPasses {
     const passes: TeamPass[] = rows.map((p) => { const h = this.holderOf(p)!; return { id: p.id, kind: p.kind, memberId: p.memberId, name: h.name, role: h.role,
       status: p.holder ? 'claimed' : p.token ? 'sent' : 'new', claimedAt: p.claimedAt, linkSentAt: p.linkSentAt, portrait: p.portrait,
       portraitStale: p.kind === 'student' && (p.portrait === null || p.portraitHash !== p.sourceHash), sourceHash: p.kind === 'student' ? p.sourceHash : null, mine: this.mine(p),
-      accountId: p.kind === 'student' ? p.accountId : null }; });
+      accountId: p.kind === 'student' ? p.accountId : null, ...(p.kind === 'coordinator' ? { card: this.ownCard(p) } : {}) }; });
     return { now: this.now(), team: { id: t.id, number: t.number, name: t.name, school: t.school }, event: { id: e.id, name: e.name, startsOn: e.startsOn, days: s.days },
       stream: s.stream, activities: s.activities, timezone: s.timezone, pulseKey: this.pulseKey(eventId), passes };
   }
@@ -317,7 +329,7 @@ export class MemoryPasses {
   /** What an account is matched to, after bringing the team's passes in line. */
   passOfAccount(eventId: string, teamId: string, accountId: string): string | null {
     if (this.host.team(eventId, teamId)) this.sync(eventId, teamId, false);
-    return this.passes.find((p) => p.accountId === accountId)?.id ?? null;
+    return this.passes.find((p) => p.accountId === accountId && p.orphanedAt === null)?.id ?? null;
   }
   async setTeamAccountPass(accountId: string, passId: string | null): Promise<void> {
     const a = this.host.account(accountId);

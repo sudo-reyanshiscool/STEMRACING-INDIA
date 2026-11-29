@@ -153,16 +153,18 @@ export async function teamAccountsSection(ctx: Ctx, eventId: string, teams: Team
   });
 
   const row = (a: TeamAccount): HTMLElement => {
-    const who = a.name || a.email;
+    const who = a.name || a.email || KIND_LABEL[a.kind];
     const team = teamOf(a.teamId);
-    const head = [h('strong', null, who), a.name ? h('span', { class: 'muted small' }, a.email) : null,
-      h('span', { class: 'tag' }, KIND_LABEL[a.kind]), h('span', { class: 'muted small' }, a.signedIn ? 'Signed in' : 'Not signed in')];
+    // An account's ID card is matched to a name on the team list, or not yet; a coordinator's card is not matched to a name.
+    const card = a.accountId ? h('span', { class: 'tag' }, a.passId ? 'ID card matched' : 'ID card not matched') : null;
+    const head = [h('strong', null, who), a.name && a.email ? h('span', { class: 'muted small' }, a.email) : null,
+      h('span', { class: 'tag' }, KIND_LABEL[a.kind]), card, h('span', { class: 'muted small' }, a.signedIn ? 'Signed in' : 'Not signed in')];
     const id = a.accountId;
     // A coordinator, or a team manager with no student account: managed with the role and invitation controls on this page.
     if (!id) return h('li', null, head);
     if (editing === id) {
       const name = h('input', { name: 'name', type: 'text', maxlength: 100, value: a.name, autocomplete: 'off' });
-      const email = h('input', { name: 'email', type: 'email', value: a.email, autocomplete: 'off' });
+      const email = h('input', { name: 'email', type: 'email', value: a.email ?? '', autocomplete: 'off' });
       const form: HTMLFormElement = h('form', { class: 'form', 'data-edit': '', novalidate: true },
         h('label', { class: 'field' }, h('span', { class: 'field__label' }, 'Name'), name),
         h('label', { class: 'field' }, h('span', { class: 'field__label' }, 'Email address'), email),

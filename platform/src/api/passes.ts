@@ -54,6 +54,11 @@ export interface TeamPass {
   mine: boolean;
   /** The team account matched to this student pass, or null. Always null for a manager pass. */
   accountId: string | null;
+  /**
+   * On a coordinator's pass only: what her own card shows for her teams, which the page's one team cannot. Absent on
+   * every other pass (and from an older server), where the card is the page team's.
+   */
+  card?: Pick<PassCardData, 'team' | 'teams' | 'stream' | 'activities'>;
 }
 /** One of the signed-in person's own passes, as My ID card shows it. */
 export type MyPassCard = PassCardData & { status: PassStatus; claimedAt: string | null };
@@ -73,10 +78,13 @@ export interface TeamPasses {
   passes: TeamPass[];
 }
 
-/** The card for one of a team's passes. */
+/** The card for one of a team's passes. A coordinator's carries her own teams, stream and activities, not the page team's. */
 export function cardFor(team: TeamPasses, pass: TeamPass): PassCardData {
-  return { passId: pass.id, kind: pass.kind, name: pass.name, role: pass.role, team: { number: team.team.number, name: team.team.name, school: team.team.school },
+  const base: PassCardData = { passId: pass.id, kind: pass.kind, name: pass.name, role: pass.role, team: { number: team.team.number, name: team.team.name, school: team.team.school },
     event: team.event, stream: team.stream, activities: team.activities, timezone: team.timezone, portrait: pass.portrait, pulseKey: team.pulseKey, now: team.now };
+  if (!pass.card) return base;
+  const { team: own, teams, stream, activities } = pass.card;
+  return { ...base, ...(own ? { team: own } : {}), ...(teams ? { teams } : {}), ...(stream !== undefined ? { stream } : {}), ...(activities ? { activities } : {}) };
 }
 
 /**

@@ -12,8 +12,11 @@ export const TRACK_PATH = 'M782.36,318.68c33.88-96.9,22.07-193.22-31.18-256.78-5
 const TRACK_W = 801.43, TRACK_H = 878.01;
 const FONT = 'italic 700 150px Magistral, "Arial Narrow", Arial, sans-serif';
 
-/** Null where a canvas cannot be drawn on (an old browser, or a test), in which case the card uses its plain version. */
-export function drawMask(number: string, portrait: CanvasImageSource | null): HTMLCanvasElement | null {
+/**
+ * Null where a canvas cannot be drawn on (an old browser, or a test), in which case the card uses its plain version.
+ * `patch` is what the hologram patch says when there is no portrait: the number itself unless told otherwise.
+ */
+export function drawMask(number: string, portrait: CanvasImageSource | null, patch = number.split('\n').join(' ')): HTMLCanvasElement | null {
   const canvas = document.createElement('canvas');
   canvas.width = MASK_W; canvas.height = MASK_H;
   let ctx: CanvasRenderingContext2D | null = null;
@@ -25,7 +28,7 @@ export function drawMask(number: string, portrait: CanvasImageSource | null): HT
 
   // The team number, shrunk to fit beside the portrait however long it is. Several teams' numbers come as lines (separated
   // by a newline): each is drawn at half size, one under the other, from the top of where a single number sits.
-  const lines = number.split('\n'), flat = lines.join(' ');
+  const lines = number.split('\n');
   ctx.font = FONT; ctx.textAlign = 'right'; ctx.fillStyle = '#f00';
   const room = MASK_W * 0.43, wide = Math.max(1, ...lines.map((l) => ctx!.measureText(l).width)), scale = Math.min(lines.length > 1 ? 0.5 : 1, room / wide);
   if (lines.length === 1) { ctx.save(); ctx.translate(MASK_W * 0.945, MASK_H * 0.30); ctx.scale(scale, scale); ctx.fillText(number, 0, 0); ctx.restore(); }
@@ -42,7 +45,7 @@ export function drawMask(number: string, portrait: CanvasImageSource | null): HT
   else {
     ctx.save(); ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.clip();
     ctx.font = FONT; ctx.textAlign = 'center'; ctx.fillStyle = '#0f0';
-    const whole = ctx.measureText(flat).width || 1, s = Math.min((1.5 * r) / whole, 0.6); ctx.translate(cx, cy + 50 * s); ctx.scale(s, s); ctx.fillText(flat, 0, 0); ctx.restore();
+    const whole = ctx.measureText(patch).width || 1, s = Math.min((1.5 * r) / whole, 0.6); ctx.translate(cx, cy + 50 * s); ctx.scale(s, s); ctx.fillText(patch, 0, 0); ctx.restore();
   }
   return canvas;
 }

@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PassCardData } from '../../src/api/passes';
-import { createPassCard, nextActivities, validDates } from '../../src/pass/card/card';
+import { createPassCard, nextActivities, patchText, teamsInSlot, validDates } from '../../src/pass/card/card';
 import { streamColour } from '../../src/pass/card/streams';
 
 const NOW = Date.parse('2026-12-12T04:00:00Z');   // 09:30 in India
@@ -124,6 +124,7 @@ describe('the pass card', () => {
     it('with five teams shows four numbers and then +1', () => {
       const { el } = make(coordinator(['001', '002', '003', '004', '005']));
       expect(q(el, 'pass-card__number').textContent).toBe('001 002 003 004 +1');
+      expect(q(el, 'pass-card__label').textContent).toBe('Teams 001, 002, 003, 004, +1');
       expect(q(el, 'pass-card__stream').textContent).toBe('Coordinator');
       expect(q(el, 'pass-card__back-who').textContent).toContain('Teams 001, 002, 003, 004, 005');   // the back has room for all of them
     });
@@ -154,6 +155,21 @@ describe('the pass card', () => {
       const { drawMask } = await import('../../src/pass/card/mask');
       drawMask('001 002\n003 004\n+1', null);
       expect(drawn.slice(0, 3)).toEqual(['001 002', '003 004', '+1']);
+      // The round hologram patch says how many teams, not every number squeezed onto one line.
+      drawn.length = 0;
+      drawMask('001 002\n003 004\n+1', null, '×5');
+      expect(drawn).toEqual(['001 002', '003 004', '+1', '×5']);
+      drawn.length = 0;
+      drawMask('007', null);
+      expect(drawn).toEqual(['007', '007']);
+    });
+
+    it('chooses what the hologram patch says: the number for one team, how many for several', () => {
+      expect(patchText(1, '007')).toBe('007');
+      expect(patchText(0, '7')).toBe('7');
+      expect(patchText(2, '')).toBe('×2');
+      expect(patchText(5, '')).toBe('×5');
+      expect(teamsInSlot(['1', '2', '3', '4', '5', '6'])).toEqual({ shown: ['1', '2', '3', '4'], more: 2 });
     });
   });
 

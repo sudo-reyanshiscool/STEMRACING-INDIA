@@ -40,7 +40,7 @@ describe('the pass page', () => {
   it('explains what to do when there is no pass on the phone', async () => {
     const { root, rpc } = await open({});
     expect(text(root)).toContain('No pass on this phone yet');
-    expect(text(root)).toContain('Ask your team manager');
+    expect(text(root)).toContain('Ask your team manager to send your Paddock Pass, or sign in and open My ID card.');
     expect(rpc).not.toHaveBeenCalled();
   });
 
@@ -66,7 +66,7 @@ describe('the pass page', () => {
     const { root, clearHash, page, store } = await open({ hash: `#${PASS}.${TOKEN}`, rpc: () => { throw refused(); } });
     button(root, 'Add pass to this phone').click();
     await page.idle();
-    expect(text(root)).toContain('This link has already been used. Ask your team manager for a new one.');
+    expect(text(root)).toContain('This link has already been used. Ask your team manager for a new one, or sign in and open My ID card.');
     expect(clearHash).toHaveBeenCalled();
     expect(await store.all()).toHaveLength(0);
   });
@@ -145,6 +145,7 @@ describe('the pass page', () => {
     await page.idle();
     expect(root.querySelector('.pass-card')).toBeNull();
     expect(text(root)).toContain('This pass is no longer on this phone');
+    expect(text(root)).toContain('was reset or sent to another phone. Ask your team manager for a new link, or sign in and open My ID card.');
     expect((await store.all())[0].revoked).toBe(true);
     button(root, 'Remove').click();
     await page.idle();

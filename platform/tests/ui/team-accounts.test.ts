@@ -77,6 +77,28 @@ describe('team accounts section', () => {
     expect(text(again)).toContain(`Team ${t2.number}`);
     void el;
   });
+  it('says whether each account’s ID card is matched, and nothing of the kind for a coordinator or a manager with no account', async () => {
+    const { api, ev, t1, ctx } = await open();
+    (api as any).compulsoryAssets.set(`${ev.id}:${t1.id}`, { memberPortraits: [
+      { id: 'm1', name: 'Asha Rao', role: 'Design Engineer', fileName: 'm1.jpg', photoMime: 'image/jpeg', photoBase64: btoa('pic-m1') },
+      { id: 'm2', name: 'Hema Lead', role: 'Team Principal', fileName: 'm2.jpg', photoMime: 'image/jpeg', photoBase64: btoa('pic-m2') }] });
+    await api.importTeamAccounts(ev.id, [
+      { row: 1, team: '1', name: 'Asha Rao', email: 'asha@x.test', role: '' },
+      { row: 2, team: '1', name: 'Nobody Listed', email: 'nobody@x.test', role: '' },
+      { row: 3, team: '1', name: 'Hema Lead', email: 'head@x.test', role: 'manager' },
+      { row: 4, team: '1', name: 'Ravi Head', email: 'ravi@x.test', role: 'manager' },
+      { row: 5, team: '1', name: 'Ms Iyer', email: 'teacher@x.test', role: 'coordinator' }], false);
+    const el = await teamAccountsSection(ctx, ev.id, await api.listTeams(ev.id));
+    const item = (s: string) => [...el.querySelectorAll('li')].find((li) => text(li).includes(s))!;
+    expect(text(item('asha@x.test'))).toContain('ID card matched');
+    expect(text(item('nobody@x.test'))).toContain('ID card not matched');
+    expect(text(item('head@x.test'))).toContain('Team manager');
+    expect(text(item('head@x.test'))).toContain('ID card matched');
+    expect(text(item('ravi@x.test'))).toContain('ID card not matched');
+    expect(text(item('teacher@x.test'))).toContain('Coordinator');
+    expect(text(item('teacher@x.test'))).not.toContain('ID card');
+    expect(text(item(EMAILS.mgr))).not.toContain('ID card');
+  });
   it('adds, corrects and removes a student, and shows a refusal in the error region', async () => {
     const { api, ev, el, t1, t2 } = await open();
     const add = el.querySelector('form[data-add]') as HTMLFormElement;

@@ -54,6 +54,11 @@ export function teamsInSlot(numbers: string[]): { shown: string[]; more: number 
   return { shown, more: numbers.length - shown.length };
 }
 
+/** What the round hologram patch says when there is no portrait: the team number, or for several teams how many (×3). */
+export function patchText(teams: number, number: string): string {
+  return teams > 1 ? `×${teams}` : number;
+}
+
 /** The activities still to come, soonest first. One that has started but not finished still counts. */
 export function nextActivities(activities: PassActivity[], nowMs: number, limit = 2): PassActivity[] {
   return activities.filter((a) => { const until = Date.parse(a.end ?? a.start); return Number.isFinite(until) && until >= nowMs; })
@@ -183,7 +188,8 @@ export function createPassCard(initial: PassCardData, options: PassCardOptions =
     // The numbers of several teams are cut in short lines (two to a line), so they stay big enough to read.
     const slot = teamsInSlot((data.teams ?? []).map((t) => t.number)), tokens = [...slot.shown, ...(slot.more ? [`+${slot.more}`] : [])], lines: string[] = [];
     for (let i = 0; i < tokens.length; i += 2) lines.push(tokens.slice(i, i + 2).join(' '));
-    const mask = drawMask(several() ? lines.join('\n') : data.team.number ?? '', portrait?.complete && portrait.naturalWidth ? portrait : null);
+    const mask = drawMask(several() ? lines.join('\n') : data.team.number ?? '', portrait?.complete && portrait.naturalWidth ? portrait : null,
+      patchText(several() ? data.teams!.length : 1, data.team.number ?? ''));
     if (mask) foil.setMask(mask); else stopFoil();
   }
   function stopFoil(): void {

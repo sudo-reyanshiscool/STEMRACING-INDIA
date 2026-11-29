@@ -52,7 +52,7 @@ export function passAccounts(o: PassAccountsOptions) {
 
   const editForm = (pass: TeamPass, a: TeamAccount) => {
     const name = h('input', { type: 'text', name: 'name', maxlength: '100', autocomplete: 'off', value: a.name });
-    const email = h('input', { type: 'email', name: 'email', autocomplete: 'off', value: a.email });
+    const email = h('input', { type: 'email', name: 'email', autocomplete: 'off', value: a.email ?? '' });
     return h('form', { class: 'passes-account__form', novalidate: true,
       onsubmit: (e: Event) => {
         e.preventDefault();
@@ -98,7 +98,7 @@ export function passAccounts(o: PassAccountsOptions) {
 
   return {
     section,
-        async load(): Promise<void> {
+    async load(): Promise<void> {
       // Only the latest ask counts: a slow answer for a team the page has left must not be painted over the new one.
       const mine = ++loads;
       let got: TeamAccount[] | null = null;

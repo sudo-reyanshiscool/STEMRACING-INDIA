@@ -140,6 +140,40 @@ describe('in-memory passes follow the database rules', () => {
   });
 });
 
+describe('in-memory accounts follow the orphaned-pass rule of 0063', () => {
+  const MEMBER = 'member@x.test';
+  it('lists an account whose member was re-added under a corrected name as unmatched, and matches it again by its corrected name', async () => {
+    const { api, ev, t1, setMembers } = await world();
+    const asha = await api.saveTeamAccount(ev.id, t1.id, { name: 'Asha Rao', email: MEMBER });
+    const old = (await api.teamPasses(ev.id, t1.id)).passes.find((p) => p.name === 'Asha Rao')!;
+    expect(old.accountId).toBe(asha);
+    // Removed, then added again as "Asha Rao Kumar" with the same portrait: a new pass.
+    setMembers([member('m2', 'Dev Shah')]);
+    await api.teamPasses(ev.id, t1.id);
+    setMembers([member('m2', 'Dev Shah'), member('m9', 'Asha Rao Kumar', 'm1')]);
+    const fresh = (await api.teamPasses(ev.id, t1.id)).passes.find((p) => p.name === 'Asha Rao Kumar')!;
+    expect(fresh.id).not.toBe(old.id);
+    expect(fresh.accountId).toBeNull();
+    expect((await api.listTeamAccounts(ev.id, t1.id)).find((a) => a.accountId === asha)!.passId).toBeNull();
+    await api.saveTeamAccount(ev.id, t1.id, { accountId: asha, name: 'Asha Rao Kumar', email: MEMBER });
+    expect((await api.listTeamAccounts(ev.id, t1.id)).find((a) => a.accountId === asha)!.passId).toBe(fresh.id);
+  });
+  it('keeps an orphaned pass an account holds while the member may be being corrected, and re-links it by name only', async () => {
+    const { api, ev, t1, setMembers } = await world();
+    const asha = await api.saveTeamAccount(ev.id, t1.id, { name: 'Asha Rao', email: MEMBER });
+    const old = (await api.teamPasses(ev.id, t1.id)).passes.find((p) => p.name === 'Asha Rao')!;
+    setMembers([member('m2', 'Dev Shah')]);
+    await api.teamPasses(ev.id, t1.id);
+    // Someone else with Asha's portrait does not get her pass; Asha back under her name does.
+    setMembers([member('m2', 'Dev Shah'), member('m8', 'Someone Else', 'm1')]);
+    expect((await api.teamPasses(ev.id, t1.id)).passes.find((p) => p.name === 'Someone Else')!.id).not.toBe(old.id);
+    setMembers([member('m2', 'Dev Shah'), member('m8', 'Someone Else', 'm1'), member('m9', 'asha rao', 'retaken')]);
+    const back = (await api.teamPasses(ev.id, t1.id)).passes.find((p) => p.name === 'asha rao')!;
+    expect(back.id).toBe(old.id);
+    expect(back.accountId).toBe(asha);
+  });
+});
+
 describe('in-memory coordinator pass follows migration 0064', () => {
   const COORD = 'coord@x.test';
   /** Team 12 and 14 share a school; team 3 has another. A coordinator is marked on the teams named. */
@@ -222,6 +256,19 @@ describe('in-memory coordinator pass follows migration 0064', () => {
     expect((await api.teamPasses(ev.id, t3.id)).passes.some((p) => p.kind === 'coordinator')).toBe(false);   // not one of her teams
     await api.signIn(MGR);   // a team manager of team 12 who is not a coordinator
     expect((await api.teamPasses(ev.id, t12.id)).passes.map((p) => p.kind)).not.toContain('coordinator');
+  });
+
+  it('carries her own card on the Paddock Passes page, and draws it from there as hers, not the page team’s', async () => {
+    const { api, ev, t12, t14, own } = await coordWorld(['12', '14']);
+    publish(api, ev, [{ id: t12.id, stream: 0, acts: [['Racing A', '2026-12-12T06:00:00Z']] }, { id: t14.id, stream: 1, acts: [['Racing B', '2026-12-12T05:00:00Z']] }]);
+    const mine = await own();
+    for (const t of [t12, t14]) {
+      const page = await api.teamPasses(ev.id, t.id);
+      const row = page.passes.find((p) => p.kind === 'coordinator')!;
+      expect(row.card).toEqual({ team: mine.team, teams: mine.teams, stream: null, activities: mine.activities });
+      expect(cardFor(page, row)).toMatchObject({ team: { number: null, name: 'First School' }, teams: mine.teams, stream: null, activities: mine.activities });
+      for (const other of page.passes.filter((p) => p.kind !== 'coordinator')) expect(other).not.toHaveProperty('card');
+    }
   });
 
   it('lets only her, or staff, manage her pass', async () => {

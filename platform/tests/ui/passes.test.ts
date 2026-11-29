@@ -236,6 +236,41 @@ describe('a coordinator’s pass on the Paddock Passes page', () => {
     expect(text(root.querySelector('.passes-send')!)).toContain('Keep it between you and the coordinator.');
   });
 
+  it('draws her card as hers across both teams, in the row and when shown, not as the page team’s', async () => {
+    const w = await withCoordinator();
+    const root = await open(w);
+    const first = root.querySelector('.passes-row__item')!;
+    expect(first.querySelector('.pass-card__number')!.classList.contains('is-multi')).toBe(true);
+    expect(text(first.querySelector('.pass-card__number')!)).toBe('1 2');
+    expect(text(first.querySelector('.pass-card__stream')!)).toBe('Coordinator');
+    expect(text(first.querySelector('.pass-card__label')!)).toBe('Teams 1, 2');
+    (root.querySelector('.passes-panel input[type="text"]') as HTMLInputElement).value = 'Priya Menon';
+    button(root, 'Save name').click(); await settle();
+    button(root, 'Show my pass').click(); await settle();
+    const shown = document.querySelector('.passes-show')!;
+    expect(shown.querySelector('.pass-card__number')!.classList.contains('is-multi')).toBe(true);
+    expect(text(shown.querySelector('.pass-card__stream')!)).toBe('Coordinator');
+    // A team manager's card on the same page is still the team's own.
+    (shown.querySelector('.passes-show__close') as HTMLButtonElement).click();
+    const mgr = [...root.querySelectorAll('.passes-row__item')].find((i) => text(i).includes('Team Manager'))!;
+    expect(mgr.querySelector('.pass-card__number')!.classList.contains('is-multi')).toBe(false);
+    expect(text(mgr.querySelector('.pass-card__number')!)).toBe('1');
+  });
+
+  it('turns to a coordinator’s new pass with no name on it, to ask for the name', async () => {
+    const w = await passWorld();
+    await w.api.signIn(PASS_EMAILS.org);
+    const root = await open(w);
+    await pick(root, 'Asha Rao');
+    // Meanwhile a coordinator is marked on the team and signs in: her pass is new on the next reload.
+    await w.api.importTeamAccounts(w.ev.id, [{ row: 1, team: '1', name: 'Priya Menon', email: COORD, role: 'coordinator' }], false);
+    await w.api.signIn(COORD); await w.api.claimInvitations();
+    await w.api.signIn(PASS_EMAILS.org);
+    button(root, 'Send to phone').click(); await settle();
+    expect(text(root.querySelector('.passes-panel h2')!)).toBe('Coordinator');
+    expect(panel(root)).toContain('Add the coordinator’s name first.');
+  });
+
   it('is never listed for a team’s own manager', async () => {
     const w = await withCoordinator();
     await w.api.signIn(PASS_EMAILS.mgr);

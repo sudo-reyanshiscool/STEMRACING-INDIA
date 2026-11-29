@@ -55,8 +55,10 @@ export class MemoryTeamAccounts {
   }
 
   async list(eventId: string, teamId?: string): Promise<TeamAccount[]> {
-    this.access(eventId, teamId, "only event staff or the team's manager can see its accounts");
-    return copy(listAccounts(this.world(eventId), teamId));
+    const staff = this.access(eventId, teamId, "only event staff or the team's manager can see its accounts");
+    // A team manager reads the addresses of the team's accounts and their own, not the coordinator's or other managers'.
+    const me = this.host.me()?.email ?? null;
+    return copy(listAccounts(this.world(eventId), teamId).map((a) => (staff || a.accountId || a.email === me ? a : { ...a, email: null })));
   }
   async save(eventId: string, teamId: string, input: { accountId?: string; name: string; email: string }): Promise<string> {
     const world = this.world(eventId);

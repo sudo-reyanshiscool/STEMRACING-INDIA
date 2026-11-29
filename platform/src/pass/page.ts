@@ -100,19 +100,19 @@ export async function startPassPage(root: HTMLElement, deps: PassPageDeps): Prom
     } else if (current) {
       parts.push(h('section', { class: 'pass-page__gone' },
         h('h2', null, 'This pass is no longer on this phone'),
-        h('p', null, `${current.card.name ? `${current.card.name}’s pass` : 'It'} was reset or sent to another phone. Ask your team manager for a new link.`),
+        h('p', null, `${current.card.name ? `${current.card.name}’s pass` : 'It'} was reset or sent to another phone. Ask your team manager for a new link, or sign in and open My ID card.`),
         h('button', { type: 'button', class: 'pass-page__go', onclick: () => remove(current) }, 'Remove from this phone')));
     } else if (!link) {
       parts.push(h('section', { class: 'pass-page__empty' },
         h('h2', null, 'No pass on this phone yet'),
-        h('p', null, 'Ask your team manager to send your Paddock Pass. Then open the link they send, or point this phone’s camera at the code on their screen.')));
+        h('p', null, 'Ask your team manager to send your Paddock Pass, or sign in and open My ID card. Then open the link, or point this phone’s camera at the code on the screen.')));
     }
-    if (records.length || link) parts.push(h('p', { class: 'pass-page__small' }, 'Your pass is kept in this browser on this phone. Open it here again before the event. If it has gone, your team manager can send a new link in seconds.'));
+    if (records.length || link) parts.push(h('p', { class: 'pass-page__small' }, 'Your pass is kept in this browser on this phone. Open it here again before the event. If it has gone, your team manager can send a new link in seconds, or you can sign in and open My ID card.'));
     root.replaceChildren(h('div', { class: 'pass-page' }, parts));
   }
 
   function remove(record: PassRecord): void {
-    if (!ask('Remove this pass from this phone? To get it back you would need a new link from your team manager.')) return;
+    if (!ask('Remove this pass from this phone? To get it back you would need a new link from your team manager or from My ID card.')) return;
     void run(async () => { await store?.remove(record.passId); records = records.filter((r) => r.passId !== record.passId); render(); });
   }
 
@@ -127,12 +127,12 @@ export async function startPassPage(root: HTMLElement, deps: PassPageDeps): Prom
         await keep({ passId, key: await importSecret(got.secret), card: got.card, offset: Math.round(Number(got.card.now) - now()), savedAt: now() });
         choose(passId); signal = 'ok';
         void navigator.storage?.persist?.().catch(() => false);
-      } catch { notice = 'This phone could not save the pass. Ask your team manager for a new link and open it in your phone’s own browser.'; }
+      } catch { notice = 'This phone could not save the pass. Get a new link from your team manager or from My ID card, and open it in your phone’s own browser.'; }
     } catch (e) {
       if (e instanceof RpcError && e.code === REFUSED) {
         link = null; deps.clearHash?.();
         // Opening the same link again on the phone that already holds the pass is not an error.
-        if (find(passId)) choose(passId); else notice = 'This link has already been used. Ask your team manager for a new one.';
+        if (find(passId)) choose(passId); else notice = 'This link has already been used. Ask your team manager for a new one, or sign in and open My ID card.';
       } else if (e instanceof RpcError && e.offline) notice = 'Adding a pass needs signal. Find a connection, then try again.';
       else notice = 'The pass could not be added just now. Try again in a moment.';
     } finally { adding = false; render(); }

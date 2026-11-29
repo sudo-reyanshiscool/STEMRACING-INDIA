@@ -139,15 +139,24 @@ describe('what a team member sees of an event', () => {
   it('removed while signed in: every page ends on the not-available screen', async () => {
     const { api, ev } = await withMember();
     const { ctx } = makeCtx(api);
+    // Results released, so every page a member has is open to them before they are removed.
+    await releaseResults(api, ev.id);
+    const screens = [myScheduleScreen, submissionsScreen, teamFeedbackScreen, resultsScreen, scoresScreen, racingScreen, teamFilesScreen];
+    for (const screen of screens) expect(notAvailable(await screen(ctx, ev.id)), screen.name).toBe(false);
     expect((await myScheduleScreen(ctx, ev.id)).querySelector('h1')?.textContent).toBe('My Schedule');
     await api.signIn(EMAILS.org);
     const account = (await api.listTeamAccounts(ev.id)).find((a) => a.kind === 'member')!;
     await api.removeTeamAccount(account.accountId!);
     await api.signIn(MEMBER);
-    for (const screen of [myScheduleScreen, submissionsScreen, teamFeedbackScreen]) {
+    for (const screen of screens.filter((x) => x !== resultsScreen)) {
       const el = await screen(ctx, ev.id);
-      expect(notAvailable(el)).toBe(true);
+      expect(notAvailable(el), screen.name).toBe(true);
     }
+    // Released results are public: the removed member sees exactly what anyone signed in with no part in the event sees.
+    const theirs = text(await resultsScreen(ctx, ev.id));
+    await api.signIn('nobody@x.test');
+    expect(theirs).toBe(text(await resultsScreen(ctx, ev.id)));
+    await api.signIn(MEMBER);
     expect(await api.myRoles(ev.id)).toEqual([]);
   });
 });
