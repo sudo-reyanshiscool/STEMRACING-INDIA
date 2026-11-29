@@ -11,6 +11,8 @@ export interface MyPassDeps {
   origin?: string;
   /** Opens the link on this phone. */
   go?: (url: string) => void;
+  /** Asked before a card is taken off the phone that holds it. The browser's own question unless a test says otherwise. */
+  confirm?: (question: string) => boolean;
   shader?: boolean;
 }
 
@@ -24,6 +26,7 @@ export async function myPassScreen(ctx: Ctx, eventId: string, deps: MyPassDeps =
 
   const origin = deps.origin ?? location.origin;
   const go = deps.go ?? ((url: string) => { location.href = url; });
+  const ask = deps.confirm ?? ((q: string) => window.confirm(q));
   let alive = true, busy = false;
   const cards: PassCard[] = [];
   const dropCards = () => { cards.forEach((c) => c.destroy()); cards.length = 0; };
@@ -61,13 +64,17 @@ export async function myPassScreen(ctx: Ctx, eventId: string, deps: MyPassDeps =
     }
     const made = createPassCard(card, { tapToFlip: false, shader: deps.shader, now: () => Date.now() + offset });
     cards.push(made);
+    // A link already out, or a card already on a phone: a new link takes the card off it.
+    const onPhone = card.status !== 'new';
     const add = h('button', { type: 'button', class: 'btn btn--primary', onclick: () => void act('Making a link…', async () => {
+      if (onPhone && !ask('This card is already on a phone. Adding it here takes it off that phone. Add it to this phone?')) return;
       const token = await ctx.api.myPassLink(card.passId);
       go(passLinkUrl(origin, card.passId, token));
     }) }, 'Add to this phone');
     return h('section', { class: 'card stack my-pass', 'data-pass': card.passId },
       h('div', { class: 'my-pass__card' }, made.el),
-      card.status === 'claimed' ? h('p', { class: 'passes-hint' }, `On a phone since ${since(card)}. Adding it here takes it off that phone.`) : null,
+      card.status === 'claimed' ? h('p', { class: 'passes-hint' }, `On a phone since ${since(card)}. Adding it here takes it off that phone.`)
+        : card.status === 'sent' ? h('p', { class: 'passes-hint' }, 'This card has been sent to a phone. Adding it here takes it off that phone.') : null,
       h('div', { class: 'actions' }, add));
   }
 

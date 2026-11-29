@@ -47,11 +47,49 @@ describe('My ID card', () => {
     const w = await passWorld();
     await account(w, w.t1.id, 'Asha Rao', ASHA, ASHA);
     await w.onPhone('Asha Rao');
-    const { root, go } = await open(w);
+    const { root, go } = await open(w, { confirm: () => true });
     expect(text(root)).toMatch(/On a phone since .+\. Adding it here takes it off that phone\./);
     expect(go).not.toHaveBeenCalled();
     button(root, 'Add to this phone')!.click(); await settle();
     expect((await w.api.myPass(w.ev.id)).passes[0].status).toBe('sent');
+  });
+
+  it('asks before taking a card off a phone, and leaves it there when the answer is no', async () => {
+    const w = await passWorld();
+    await account(w, w.t1.id, 'Asha Rao', ASHA, ASHA);
+    const phone = await w.onPhone('Asha Rao');
+    const confirm = vi.fn(() => false);
+    const { root, go } = await open(w, { confirm });
+    button(root, 'Add to this phone')!.click(); await settle();
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(go).not.toHaveBeenCalled();
+    expect((await w.api.myPass(w.ev.id)).passes[0].status).toBe('claimed');
+    await w.api.signIn(PASS_EMAILS.org);
+    expect((await w.api.checkPass(w.ev.id, await phone.code())).result).toBe('genuine');
+  });
+
+  it('warns about a card whose link has been sent but not opened, and asks before making another', async () => {
+    const w = await passWorld();
+    await account(w, w.t1.id, 'Asha Rao', ASHA, ASHA);
+    const mine = (await w.api.myPass(w.ev.id)).passes[0];
+    await w.api.myPassLink(mine.passId);
+    const confirm = vi.fn(() => true);
+    const { root, go } = await open(w, { confirm });
+    expect(text(root)).toContain('This card has been sent to a phone. Adding it here takes it off that phone.');
+    button(root, 'Add to this phone')!.click(); await settle();
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(go).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not ask, or warn, about a card that is not on a phone', async () => {
+    const w = await passWorld();
+    await account(w, w.t1.id, 'Asha Rao', ASHA, ASHA);
+    const confirm = vi.fn(() => false);
+    const { root, go } = await open(w, { confirm });
+    expect(text(root)).not.toContain('takes it off that phone');
+    button(root, 'Add to this phone')!.click(); await settle();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(go).toHaveBeenCalledTimes(1);
   });
 
   it('says so when the account is not matched to a name on the list', async () => {

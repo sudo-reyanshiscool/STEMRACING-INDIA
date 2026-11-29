@@ -233,10 +233,13 @@ export async function passesScreen(ctx: Ctx, eventId: string, deps: PassesDeps =
       // The server's clock from one small round trip. The time stamped on the passes arrives late on a slow link.
       const measured = await measureClock(ctx);
       if (!alive || current !== request) return;
+      // A manager's pass that comes back with no name (their account was unmatched from a student pass) is where the page asks for it.
+      const known = new Set(data?.passes.map((p) => p.id) ?? []);
+      const unnamed = fresh || !data ? undefined : got.passes.find((p) => p.kind === 'manager' && p.name === '' && (p.mine || staff) && !known.has(p.id));
       data = got; offset = measured ?? Math.round(Number(got.now) - Date.now());
       if (fresh) status.textContent = '';
       paintRow();
-      choose(got.passes.find((p) => p.id === selected)?.id ?? got.passes[0]?.id ?? '', fresh);
+      choose(unnamed?.id ?? got.passes.find((p) => p.id === selected)?.id ?? got.passes[0]?.id ?? '', fresh || !!unnamed);
       void remakePortraits(current);
     } catch (e) {
       if (!alive || current !== request) return;

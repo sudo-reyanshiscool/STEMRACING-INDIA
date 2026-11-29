@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '../../src/api';
 import { eventNav } from '../../src/ui/event-nav';
 import { passesScreen } from '../../src/ui/passes';
 import { parseHash, routeHref } from '../../src/ui/router';
@@ -289,6 +290,64 @@ describe('accounts on the Paddock Passes page', () => {
     await pick(root, 'Dev Shah');
     expect(button(root, 'Correct')).toBeTruthy();
     expect(button(root, 'Remove')).toBeTruthy();
+  });
+
+  it('does not paint one team’s accounts after the page has moved to another team', async () => {
+    const w = await passWorld();
+    await w.api.signIn(PASS_EMAILS.org);
+    await w.api.saveTeamAccount(w.ev.id, w.t1.id, { name: 'Asha Rao', email: ASHA });
+    const root = await open(w);
+    expect(root.querySelector('select')).not.toBeNull();
+    const real = w.api.listTeamAccounts.bind(w.api);
+    let release: (() => void) | undefined;
+    vi.spyOn(w.api, 'listTeamAccounts').mockImplementation(async (eventId, teamId) => {
+      if (teamId === w.t2.id) { await new Promise<void>((r) => { release = r; }); return [{ accountId: 'stray', teamId: w.t2.id, kind: 'member', name: 'Asha Rao', email: 'stray@x.test', signedIn: false, passId: null }]; }
+      return real(eventId, teamId);
+    });
+    const select = root.querySelector('select') as HTMLSelectElement;
+    select.value = w.t2.id; select.dispatchEvent(new Event('change')); await settle();   // a slow load for team 2 ...
+    select.value = w.t1.id; select.dispatchEvent(new Event('change')); await settle();   // ... and back again before it lands
+    release?.(); await settle();
+    await pick(root, 'Asha Rao');
+    expect(accountLine(root)).toBe(`Account: ${ASHA} · Not signed in`);
+    expect(text(root)).not.toContain('stray@x.test');
+  });
+
+  it('says the accounts could not be loaded, rather than that there is none', async () => {
+    const w = await passWorld();
+    vi.spyOn(w.api, 'listTeamAccounts').mockRejectedValue(new Error('offline'));
+    const root = await open(w);
+    await pick(root, 'Asha Rao');
+    expect(accountLine(root)).toBe('Accounts could not be loaded');
+    expect(button(root, 'Add account')).toBeUndefined();
+    expect(names(root)).toEqual(['Team Manager', 'Asha Rao', 'Dev Shah']);   // the cards still work
+  });
+
+  it('reloads the accounts when the account is saved but the match to the card is refused', async () => {
+    const w = await passWorld();
+    vi.spyOn(w.api, 'setTeamAccountPass').mockRejectedValue(new ApiError('invalid', 'That card cannot take an account.'));
+    const root = await open(w);
+    await pick(root, 'Asha Rao');
+    await addAccount(root, ASHA);
+    expect(text(root.querySelector('.passes-status')!)).toBe('That card cannot take an account.');
+    expect(accountLine(root)).toBe(`Account: ${ASHA} · Not signed in`);   // saved, so the list shows it (the same name matches it again)
+    expect(root.querySelector('.passes-account form')).toBeNull();        // and the add form has closed
+  });
+
+  it('asks for the name when a team manager’s own pass comes back after their account is unmatched', async () => {
+    const w = await passWorld();
+    await w.api.signIn(PASS_EMAILS.org);
+    await w.api.saveTeamAccount(w.ev.id, w.t1.id, { name: 'Dev Shah', email: PASS_EMAILS.mgr });
+    await w.api.signIn(PASS_EMAILS.mgr);
+    const root = await open(w);
+    expect(names(root)).toEqual(['Asha Rao', 'Dev Shah']);
+    await pick(root, 'Dev Shah');
+    button(root, 'Unmatch').click(); await settle();
+    expect(names(root)).toContain('Team Manager');
+    const panel = text(root.querySelector('.passes-panel')!);
+    expect(panel).toContain('Add your name first.');
+    expect(root.querySelector('.passes-panel input[type="text"]')).not.toBeNull();
+    expect(button(root, 'Show my pass').disabled).toBe(true);
   });
 
   it('gives a student no Paddock Passes page, so their address stays with the team’s manager and staff', async () => {

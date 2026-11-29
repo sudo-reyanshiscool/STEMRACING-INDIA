@@ -22,7 +22,7 @@ export interface PassAccountsOptions {
  * and remove it. The page is closed to students, so showing the address here shows it only to the team's manager and staff.
  */
 export function passAccounts(o: PassAccountsOptions) {
-  let accounts: TeamAccount[] = [];
+  let accounts: TeamAccount[] = [], failed = false, loads = 0;
   let adding: string | null = null, editing: string | null = null;
 
   const account = (pass: TeamPass) => (pass.accountId ? accounts.find((a) => a.accountId === pass.accountId) : undefined);
@@ -40,8 +40,9 @@ export function passAccounts(o: PassAccountsOptions) {
         // The name is the card's own, and the new account is matched to the card without a second step.
         void o.act('Adding the account…', async () => {
           const id = await o.ctx.api.saveTeamAccount(o.eventId, o.teamId(), { name: pass.name, email: email.value });
-          await o.ctx.api.setTeamAccountPass(id, pass.id);
-          adding = null; await o.reload();
+          // The account exists from here on, so the list is read again whether or not the match goes through.
+          try { await o.ctx.api.setTeamAccountPass(id, pass.id); }
+          finally { adding = null; await o.reload(); }
         });
       } },
       h('label', { class: 'field' }, h('span', { class: 'field__label' }, `Email address for ${pass.name}`), email),
@@ -67,6 +68,7 @@ export function passAccounts(o: PassAccountsOptions) {
   };
 
   function section(pass: TeamPass): HTMLElement {
+    if (failed) return h('div', { class: 'passes-account stack' }, h('p', { class: 'passes-account__line' }, 'Accounts could not be loaded'));
     const a = account(pass);
     const line = h('p', { class: 'passes-account__line' }, a ? `Account: ${a.email} · ${a.signedIn ? 'Signed in' : 'Not signed in'}` : 'No account');
     const controls: Array<Node | null> = [];
@@ -96,8 +98,14 @@ export function passAccounts(o: PassAccountsOptions) {
 
   return {
     section,
-    /** The team's accounts. A failure leaves the cards working without the account line. */
-    async load(): Promise<void> { accounts = await o.ctx.api.listTeamAccounts(o.eventId, o.teamId()).catch(() => []); },
-    clear(): void { accounts = []; adding = null; editing = null; },
+        async load(): Promise<void> {
+      // Only the latest ask counts: a slow answer for a team the page has left must not be painted over the new one.
+      const mine = ++loads;
+      let got: TeamAccount[] | null = null;
+      try { got = await o.ctx.api.listTeamAccounts(o.eventId, o.teamId()); } catch { got = null; }
+      if (mine !== loads) return;
+      accounts = got ?? []; failed = got === null;
+    },
+    clear(): void { loads++; accounts = []; failed = false; adding = null; editing = null; },
   };
 }
