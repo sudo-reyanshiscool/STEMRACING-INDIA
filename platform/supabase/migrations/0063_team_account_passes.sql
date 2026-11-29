@@ -16,6 +16,8 @@ create unique index team_accounts_pass on team_accounts(pass_id) where pass_id i
 -- Set by a hand match or a hand unmatch, which is the last word: matching by name then leaves the account alone. Cleared
 -- when the account's name or address changes.
 alter table team_accounts add column no_auto_match boolean not null default false;
+-- Claiming on sign-in looks up the address's unclaimed accounts on every sign-in and every navigation.
+create index team_accounts_unclaimed_email on team_accounts(email) where user_id is null;
 
 -- One team's sync lock (step 2 of the lock order). The only place its key is written.
 create function pass_sync_lock(p_team uuid) returns void language sql security definer set search_path = public, pg_temp as $$
@@ -31,8 +33,11 @@ $$;
 -- unmatched accounts share, or that two such passes share, is left for the team manager to match by hand, so two
 -- students with the same name are never guessed at and never given one pass between them. An account matched or
 -- unmatched by hand is never changed here, but still counts when deciding whether a name is shared.
+-- An account whose pass is orphaned (its member removed, perhaps re-added under a corrected name and so a new pass)
+-- counts as unmatched here, on the Paddock Passes page and in My ID card, so it is never stranded on a pass that is gone.
 create function match_team_accounts(p_event uuid,p_team uuid) returns void language sql security definer set search_path = public, pg_temp as $$
- with acc as (select a.id,pass_name_key(a.name) k,a.no_auto_match hand from team_accounts a where a.event_id=p_event and a.team_id=p_team and a.pass_id is null),
+ with acc as (select a.id,pass_name_key(a.name) k,a.no_auto_match hand from team_accounts a where a.event_id=p_event and a.team_id=p_team
+   and (a.pass_id is null or exists(select 1 from passes o where o.id=a.pass_id and o.orphaned_at is not null))),
  one_acc as (select k,min(id::text)::uuid id from acc group by k having count(*)=1 and not bool_or(hand)),
  free as (select p.id,p.name_key k from passes p where p.event_id=p_event and p.team_id=p_team and p.kind='student' and p.orphaned_at is null and p.name_key<>''
    and not exists(select 1 from team_accounts x where x.pass_id=p.id)),
@@ -159,9 +164,10 @@ declare t uuid; p passes; ps jsonb:='[]'; st text;
 begin
  if auth.uid() is null or not event_active(p_event) then return jsonb_build_object('state','none','passes',ps); end if;
  -- Bring a team in line first only when something is waiting there: an account left unmatched on a team with a member
- -- list (it may have been added before anything synced the team), or a team manager whose manager pass is missing or
- -- should have gone. A student whose account already holds its pass takes no lock and writes nothing.
- for t in select a.team_id from team_accounts a where a.event_id=p_event and a.user_id=auth.uid() and a.pass_id is null and not a.no_auto_match
+ -- list (it may have been added before anything synced the team; or its pass is orphaned), or a team manager whose manager
+ -- pass is missing or should have gone. A student whose account already holds its live pass takes no lock and writes nothing.
+ for t in select a.team_id from team_accounts a where a.event_id=p_event and a.user_id=auth.uid() and not a.no_auto_match
+   and (a.pass_id is null or exists(select 1 from passes o where o.id=a.pass_id and o.orphaned_at is not null))
    and team_has_member_list(p_event,a.team_id)
   union select r.team_id from event_roles r where r.event_id=p_event and r.user_id=auth.uid() and r.role='team_manager' and r.team_id is not null
    and exists(select 1 from passes x where x.event_id=p_event and x.team_id=r.team_id and x.kind='manager' and x.user_id=auth.uid())
@@ -272,28 +278,37 @@ begin
  return n+accounts;
 end $$;
 
--- Everyone on the team side, now with the pass each account holds.
+-- Everyone on the team side, now with the pass each account holds (none while that pass is orphaned, so the account is
+-- offered for matching again). Nobody whose identity is private (the platform owner, a hidden administrator) is listed
+-- to anyone but themselves. A team manager reads the addresses of their team's accounts only: the coordinator and the
+-- other team managers are listed without one.
 create or replace function list_team_accounts(p_event uuid,p_team uuid default null) returns jsonb
 language plpgsql stable security definer set search_path = public, pg_temp as $$
+declare staff boolean:=team_accounts_staff(p_event);
 begin
- if not (team_accounts_staff(p_event) or (p_team is not null and manages_team(p_event,p_team) and not platform_spectator())) then
+ if not (staff or (p_team is not null and manages_team(p_event,p_team) and not platform_spectator())) then
   raise exception 'only event staff or the team''s manager can see its accounts' using errcode='42501';
  end if;
  return (with mgr as (
    select distinct on (team_id,addr) * from (
-    select r.team_id,coalesce(lower(btrim(r.email)),lower(btrim(u.email))) addr,lower(btrim(u.email)) alt,r.display_name nm,r.coordinator mark,true signed
+    select r.team_id,coalesce(lower(btrim(r.email)),lower(btrim(u.email))) addr,lower(btrim(u.email)) alt,r.display_name nm,r.coordinator mark,true signed,r.user_id uid
      from event_roles r left join auth.users u on u.id=r.user_id where r.event_id=p_event and r.role='team_manager' and (p_team is null or r.team_id=p_team)
-    union all select i.team_id,i.email,i.email,i.display_name,i.coordinator,false from invitations i
-     where i.event_id=p_event and i.role='team_manager' and (p_team is null or i.team_id=p_team)) m
+      and (r.user_id=auth.uid() or organiser_identity_visible(r.user_id,coalesce(r.email,u.email)))
+    union all select i.team_id,i.email,i.email,i.display_name,i.coordinator,false,null::uuid from invitations i
+     where i.event_id=p_event and i.role='team_manager' and (p_team is null or i.team_id=p_team) and organiser_identity_visible(null,i.email)) m
    where addr is not null order by team_id,addr,signed desc),
-  acc as (select a.id,a.team_id,a.name,a.email,a.user_id is not null signed,a.pass_id from team_accounts a where a.event_id=p_event and (p_team is null or a.team_id=p_team)),
+  acc as (select a.id,a.team_id,a.name,a.email,a.user_id is not null signed,
+    case when exists(select 1 from passes o where o.id=a.pass_id and o.orphaned_at is null) then a.pass_id end pass_id
+   from team_accounts a where a.event_id=p_event and (p_team is null or a.team_id=p_team)
+    and (a.user_id=auth.uid() or organiser_identity_visible(a.user_id,a.email))),
   people as (
-   select null::uuid id,m.team_id,'coordinator' kind,m.nm name,m.addr email,m.signed,null::uuid pass_id from mgr m where m.mark
-   union all select null,m.team_id,'manager',m.nm,m.addr,m.signed,null from mgr m
+   select null::uuid id,m.team_id,'coordinator' kind,m.nm name,m.addr email,m.signed,null::uuid pass_id,m.uid from mgr m where m.mark
+   union all select null,m.team_id,'manager',m.nm,m.addr,m.signed,null,m.uid from mgr m
     where not m.mark and not exists(select 1 from acc a where a.team_id=m.team_id and a.email in (m.addr,m.alt))
    union all select a.id,a.team_id,case when exists(select 1 from mgr m where m.team_id=a.team_id and a.email in (m.addr,m.alt)) then 'manager' else 'member' end,
-    a.name,a.email,a.signed,a.pass_id from acc a)
-  select coalesce(jsonb_agg(jsonb_build_object('accountId',p.id,'teamId',p.team_id,'kind',p.kind,'name',p.name,'email',p.email,'signedIn',p.signed,'passId',p.pass_id)
+    a.name,a.email,a.signed,a.pass_id,null from acc a)
+  select coalesce(jsonb_agg(jsonb_build_object('accountId',p.id,'teamId',p.team_id,'kind',p.kind,'name',p.name,
+    'email',case when p.id is null and not staff and p.uid is distinct from auth.uid() then null else p.email end,'signedIn',p.signed,'passId',p.pass_id)
    order by case when t.number ~ '^[0-9]{1,9}$' then t.number::int end nulls last,t.number,t.id,
     case p.kind when 'coordinator' then 0 when 'manager' then 1 else 2 end,lower(p.name),p.email),'[]'::jsonb)
   from people p join teams t on t.id=p.team_id);
@@ -332,13 +347,23 @@ begin
    raise exception 'This address is already on team %.',other_no using errcode='22023';
   end if;
   if event_staff_address(p_event,addr) then
-   if not staff then raise exception 'This address cannot be added to the team.' using errcode='22023'; end if;
+   -- Nor do staff learn that a private identity (the platform owner, a hidden administrator) holds a role here.
+   if not staff or not organiser_identity_visible((select id from auth.users where lower(btrim(email))=addr order by id limit 1),addr) then
+    raise exception 'This address cannot be added to the team.' using errcode='22023';
+   end if;
    raise exception 'This address is already event staff.' using errcode='22023';
   end if;
   if exists(select 1 from event_roles r left join auth.users u on u.id=r.user_id where r.event_id=p_event and r.team_id=p_team and r.role='team_manager' and r.coordinator
    and addr in (lower(btrim(r.email)),lower(btrim(u.email))))
   or exists(select 1 from invitations where event_id=p_event and team_id=p_team and role='team_manager' and coordinator and email=addr) then
    raise exception 'A coordinator cannot also be a student on the team.' using errcode='22023';
+  end if;
+  -- A team manager cannot take over another team manager's address (only staff can undo that); their own they may add.
+  if not staff and (exists(select 1 from event_roles r left join auth.users u on u.id=r.user_id where r.event_id=p_event and r.team_id=p_team and r.role='team_manager'
+    and r.user_id is distinct from auth.uid() and addr in (lower(btrim(r.email)),lower(btrim(u.email))))
+   or exists(select 1 from invitations where event_id=p_event and team_id=p_team and role='team_manager' and email=addr
+    and email is distinct from (select lower(btrim(email)) from auth.users where id=auth.uid()))) then
+   raise exception 'This address cannot be added to the team.' using errcode='22023';
   end if;
  end if;
  if old.id is null then
@@ -437,7 +462,8 @@ begin
  e as (select d.*,count(*) filter (where err1 is null and student) over (partition by d.team_id) n_file from d),
  f as (select e.*,coalesce(err1,
    case when student and n_file+coalesce(k.n,0)>12 then format('Team %s would have more than 12 students.',team_no) end,
-   case when is_staff then 'This address is already event staff.' end,
+   case when is_staff then case when organiser_identity_visible((select u.id from auth.users u where lower(btrim(u.email))=e.addr order by u.id limit 1),e.addr)
+    then 'This address is already event staff.' else 'This address cannot be added to the team.' end end,
    case when (role='coordinator' and ex_team=e.team_id) or (role='' and marked) then 'A coordinator cannot also be a student on the team.' end) err
   from e left join kept k on k.team_id=e.team_id),
  g as (select f.*,
@@ -486,11 +512,90 @@ begin
 end $$;
 
 -- ---------------------------------------------------------------------------------------------------------------
+-- Team feedback (0062): a sender whose identity is private (the platform owner, a hidden administrator) reads as the
+-- generic "Team manager", never by name.
+create or replace function list_team_concerns(p_event uuid)
+returns table (id uuid, "eventId" uuid, "teamId" uuid, panel judging_panel, message text, status text, response text, "createdAt" timestamptz, "sentBy" text)
+language plpgsql stable security definer set search_path = public, pg_temp as $$
+begin
+ if not exists(select 1 from events where events.id=p_event and deleted_at is null)
+ or not (is_chair_or_organiser(p_event) or platform_spectator() or team_side(p_event)) then
+  raise exception 'feedback unavailable' using errcode='42501';
+ end if;
+ return query select c.id,c.event_id,c.team_id,c.panel,c.message,c.status,c.response,c.created_at,
+  case when not organiser_identity_visible(c.submitted_by,(select u.email from auth.users u where u.id=c.submitted_by)) then 'Team manager' else
+  coalesce((select a.name from team_accounts a where a.event_id=c.event_id and a.team_id=c.team_id and a.user_id=c.submitted_by limit 1),
+   (select nullif(btrim(r.display_name),'') from event_roles r where r.event_id=c.event_id and r.team_id=c.team_id and r.user_id=c.submitted_by and r.role='team_manager' limit 1),
+   case when exists(select 1 from event_roles r where r.event_id=c.event_id and r.team_id=c.team_id and r.user_id=c.submitted_by and r.role='team_manager') then 'Team manager' else 'Former team member' end) end
+ from team_concerns c where c.event_id=p_event and (is_chair_or_organiser(p_event) or platform_spectator() or on_team(p_event,c.team_id));
+end $$;
+
+-- Team photographs (0062): who approved one is told to event staff only, never to the team side.
+create or replace function list_team_photos(p_event uuid)
+returns table(
+  id uuid,
+  "eventId" uuid,
+  "teamId" uuid,
+  revision integer,
+  version integer,
+  "originalName" text,
+  "originalMime" text,
+  "originalSize" integer,
+  "originalWidth" integer,
+  "originalHeight" integer,
+  "originalPath" text,
+  "processedPath" text,
+  "processedSize" integer,
+  "processedWidth" integer,
+  "processedHeight" integer,
+  "approvedPath" text,
+  "approvedSize" integer,
+  "approvedWidth" integer,
+  "approvedHeight" integer,
+  "processingStatus" text,
+  "approvalStatus" text,
+  "processingError" text,
+  "retryCount" integer,
+  "mediaConsent" boolean,
+  "uploadedAt" timestamptz,
+  "processedAt" timestamptz,
+  "approvedAt" timestamptz,
+  "approvedBy" uuid,
+  "correctionNotes" text,
+  "hasOriginal" boolean,
+  "hasProcessed" boolean,
+  "hasApproved" boolean
+)
+language plpgsql stable security definer set search_path = public, pg_temp as $$
+begin
+  if not event_active(p_event) then raise exception 'event inactive' using errcode='42501'; end if;
+  if not (is_chair_or_organiser(p_event) or platform_spectator() or team_side(p_event)) then
+    raise exception 'media assets unavailable' using errcode='42501';
+  end if;
+
+  return query
+  select
+    p.id, p.event_id, p.team_id, p.revision, p.version,
+    p.original_name, p.original_mime, p.original_size, p.original_width, p.original_height,
+    p.original_path, p.processed_path, p.processed_size, p.processed_width, p.processed_height,
+    p.approved_path, p.approved_size, p.approved_width, p.approved_height,
+    p.processing_status, p.approval_status, p.processing_error, p.retry_count,
+    p.media_consent, p.uploaded_at, p.processed_at, p.approved_at,
+    case when is_chair_or_organiser(p_event) or platform_spectator() then p.approved_by end, p.correction_notes,
+    p.original_content is not null as "hasOriginal",
+    p.processed_content is not null as "hasProcessed",
+    p.approved_content is not null as "hasApproved"
+  from team_photos p
+  where p.event_id = p_event
+    and (is_chair_or_organiser(p_event) or platform_spectator() or on_team(p_event, p.team_id));
+end $$;
+
+-- ---------------------------------------------------------------------------------------------------------------
 revoke execute on function pass_sync_lock(uuid),team_has_member_list(uuid,uuid),pass_sync_tail(uuid,uuid),pass_sync_accounts(uuid,uuid),
  match_team_accounts(uuid,uuid),pass_sync(uuid,uuid),pass_issue_link(passes),pass_link(uuid),owns_pass(passes),my_pass_link(uuid),my_pass(uuid),claim_pass(uuid,text),
  set_team_account_pass(uuid,uuid),team_passes(uuid,uuid),claim_event_invitations(),list_team_accounts(uuid,uuid),save_team_account(uuid,uuid,uuid,text,text),
- remove_team_account(uuid),import_team_accounts(uuid,jsonb,boolean) from public,anon,authenticated;
+ remove_team_account(uuid),import_team_accounts(uuid,jsonb,boolean),list_team_concerns(uuid),list_team_photos(uuid) from public,anon,authenticated;
 grant execute on function pass_link(uuid),my_pass_link(uuid),my_pass(uuid),set_team_account_pass(uuid,uuid),team_passes(uuid,uuid),list_team_accounts(uuid,uuid),
- save_team_account(uuid,uuid,uuid,text,text),remove_team_account(uuid),import_team_accounts(uuid,jsonb,boolean) to authenticated;
+ save_team_account(uuid,uuid,uuid,text,text),remove_team_account(uuid),import_team_accounts(uuid,jsonb,boolean),list_team_concerns(uuid),list_team_photos(uuid) to authenticated;
 -- The student's phone has no account (0059).
 grant execute on function claim_pass(uuid,text) to anon,authenticated;

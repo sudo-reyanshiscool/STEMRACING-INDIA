@@ -19,6 +19,12 @@
 -- (its student and manager passes, its accounts) are written only under that team's lock, so a sync may write them
 -- before it takes the coordinator lock without anyone waiting the other way. Managing the pass itself (link, reset,
 -- show, name, portrait) and the door take the event and then the pass row alone, as for any pass.
+--
+-- Known residual inversions, left as they are: a statement that cascades over several role rows at once can take team
+-- locks out of this order. Deleting an auth user removes their role rows across events in one statement, and each row's
+-- pass_follow_roles trigger takes its event and team in the order the rows are deleted, not ascending; deleting a team
+-- while its passes sync can meet a sync that holds the team lock and waits on the team's rows. Either can deadlock with
+-- a concurrent sync. Postgres then aborts one side, which can simply be retried; nothing is left half-written.
 
 -- ---------------------------------------------------------------------------------------------------------------
 -- The coordinator's pass: no team, the coordinator's account, one per person per event.
@@ -53,8 +59,8 @@ $$;
 -- What a coordinator's card shows for "team": the team itself when there is one, else the first team's school (and others).
 create function pass_coordinator_team(ts jsonb) returns jsonb language sql immutable set search_path = public, pg_temp as $$
  select case when jsonb_array_length(ts)=1 then (ts->0)-'id'
-  else jsonb_build_object('number',null,'school','','name',coalesce(ts->0->>'school','')
-   ||case when exists(select 1 from jsonb_array_elements(ts) x where x->>'school' is distinct from ts->0->>'school') then ' and others' else '' end) end
+  else jsonb_build_object('number',null,'school','','name',btrim(coalesce(ts->0->>'school','')
+   ||case when exists(select 1 from jsonb_array_elements(ts) x where x->>'school' is distinct from ts->0->>'school') then ' and others' else '' end)) end
 $$;
 
 -- ---------------------------------------------------------------------------------------------------------------
@@ -210,11 +216,12 @@ declare t uuid; tms uuid[]; coord boolean; p passes; ps jsonb:='[]'; st text;
 begin
  if auth.uid() is null or not event_active(p_event) then return jsonb_build_object('state','none','passes',ps); end if;
  -- Bring a team in line first only when something is waiting there: an account left unmatched on a team with a member
- -- list (it may have been added before anything synced the team), a team manager whose manager pass is missing or
- -- should have gone, or a coordinator who still has a manager pass for a team they coordinate. A student whose account
- -- already holds its pass takes no lock and writes nothing.
+ -- list (it may have been added before anything synced the team; or its pass is orphaned), a team manager whose manager
+ -- pass is missing or should have gone, or a coordinator who still has a manager pass for a team they coordinate. A student
+ -- whose account already holds its live pass takes no lock and writes nothing.
  select coalesce(array_agg(x order by x),'{}') into tms from (
-  select a.team_id x from team_accounts a where a.event_id=p_event and a.user_id=auth.uid() and a.pass_id is null and not a.no_auto_match
+  select a.team_id x from team_accounts a where a.event_id=p_event and a.user_id=auth.uid() and not a.no_auto_match
+   and (a.pass_id is null or exists(select 1 from passes o where o.id=a.pass_id and o.orphaned_at is not null))
    and team_has_member_list(p_event,a.team_id)
   union select r.team_id from event_roles r where r.event_id=p_event and r.user_id=auth.uid() and r.role='team_manager' and r.team_id is not null
    and case when r.coordinator then exists(select 1 from passes x where x.event_id=p_event and x.team_id=r.team_id and x.kind='manager' and x.user_id=auth.uid())
@@ -336,7 +343,9 @@ begin
 end $$;
 
 -- The Paddock Passes page (0063). A coordinator's pass is listed with each team they coordinate, but only for them
--- (as theirs) and for the event's organisers and Chair: a team's own managers neither see it nor act on it.
+-- (as theirs) and for the event's organisers and Chair: a team's own managers neither see it nor act on it. Its row
+-- carries its own card's team, teams, stream and activities (pass_card_data, without the portrait and keys the row
+-- has already or does not need), as the page's team is only one of hers. Student and manager rows are as before.
 create or replace function team_passes(p_event uuid,p_team uuid) returns jsonb language plpgsql security definer set search_path = public, pg_temp as $$
 declare s jsonb;
 begin
@@ -352,6 +361,7 @@ begin
     'portraitStale',p.kind='student' and (p.portrait is null or p.portrait_hash is distinct from p.source_hash),'sourceHash',p.source_hash,
     'mine',(p.user_id is not distinct from auth.uid() and p.kind in ('manager','coordinator')) or (p.kind='student' and ta.user_id is not null and ta.user_id=auth.uid()),
     'accountId',ta.id)
+    ||case when p.kind='coordinator' then jsonb_build_object('card',pass_card_data(p)-'portrait'-'pulseKey'-'now') else '{}'::jsonb end
     order by p.kind,coalesce(o.n,0),p.created_at,p.id),'[]')
    from passes p cross join lateral (select pass_holder(p) h) x
    left join team_accounts ta on ta.pass_id=p.id
@@ -368,7 +378,9 @@ create or replace function set_manager_pass_name(p_pass uuid,p_name text) return
 declare p passes; n text:=btrim(regexp_replace(coalesce(p_name,''),'\s+',' ','g'));
 begin
  p:=pass_guard(p_pass);
- if p.kind not in ('manager','coordinator') or char_length(n) not between 1 and 100 then raise exception 'enter the manager''s name, up to 100 characters' using errcode='22023'; end if;
+ if p.kind not in ('manager','coordinator') or char_length(n) not between 1 and 100 then
+  raise exception 'enter the %''s name, up to 100 characters',case when p.kind='coordinator' then 'coordinator' else 'manager' end using errcode='22023';
+ end if;
  if p.user_id is distinct from auth.uid() and not pass_staff(p.event_id) then raise exception 'a manager names their own pass' using errcode='42501'; end if;
  update passes set holder_name=n where id=p.id;
 end $$;

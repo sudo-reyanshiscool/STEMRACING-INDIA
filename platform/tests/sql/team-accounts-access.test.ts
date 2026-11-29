@@ -356,6 +356,41 @@ it('no function hands a member someone else’s address',async()=>{
   await call('member1','my_schedule($1)',[w.eventId]),await call('member1','submission_state($1)',[w.eventId]),
   await rows('member1','select * from list_team_files($1)',[w.eventId]),await rows('member1','select * from list_team_photos($1)',[w.eventId]),
   await rows('member1','select * from list_team_concerns($1)',[w.eventId]),await call('member1','released_results($1)',[w.eventId]),
+  await call('member1','get_compulsory_assets($1,$2)',[w.eventId,w.team1]),await call('member1','get_broadcast_team_photo($1,$2)',[w.eventId,w.team1]),
  ].map(v=>JSON.stringify(v));
  for(const text of texts)expect(text.replaceAll(EMAIL.member1,'')).not.toContain('@');
+});
+
+// Final review fixes.
+it('who approved a team photograph is told to event staff only',async()=>{
+ await uploadPhoto(w.team1);
+ await db.query("update team_photos set approved_by=$2,approved_at=now(),approval_status='approved' where event_id=$1",[w.eventId,ids.organiser]);
+ const approvedBy=async(who:Who)=>(await rows(who,'select "approvedBy" from list_team_photos($1)',[w.eventId])).map(r=>r.approvedBy);
+ expect(await approvedBy('organiser')).toEqual([ids.organiser]);
+ expect(await approvedBy('chair')).toEqual([ids.organiser]);
+ expect(await approvedBy('mgr1')).toEqual([null]);
+ expect(await approvedBy('member1')).toEqual([null]);
+});
+
+it('the hidden administrator on a team is shown to no one else, in the accounts list or as a feedback sender',async()=>{
+ await db.query("insert into platform_organisers(user_id,email,scope,granted_by,display_name,hide_identity) values($1,$2,'platform',$3,'Hidden Admin',true) on conflict(user_id) do update set hide_identity=true",[ids.outsider,EMAIL.outsider,ids.admin]);
+ try{
+  await db.query("insert into event_roles(event_id,user_id,role,team_id,email,display_name) values($1,$2,'team_manager',$3,$4,'Hidden Admin')",[w.eventId,ids.outsider,w.team1,EMAIL.outsider]);
+  await db.query("insert into invitations(event_id,email,role,team_id,display_name) values($1,$2,'team_manager',$3,'Hidden Admin')",[w.eventId,EMAIL.outsider,w.team2]);
+  await account('outsider',w.team1,'Hidden Admin');
+  await concern('outsider',w.team1,'From the hidden administrator');
+  for(const [who,team] of [['organiser',null],['chair',null],['organiser',w.team1],['mgr1',w.team1],['mgr2',w.team2]] as [Who,string|null][]){
+   const text=JSON.stringify(await call(who,'list_team_accounts($1,$2)',[w.eventId,team]));
+   expect(text,`${who} ${team}`).not.toContain(EMAIL.outsider);
+   expect(text,`${who} ${team}`).not.toContain('Hidden Admin');
+  }
+  for(const who of ['organiser','chair','mgr1','member1'] as Who[]){
+   const sent=(await rows(who,'select message,"sentBy" from list_team_concerns($1)',[w.eventId])).find(r=>r.message==='From the hidden administrator');
+   expect(sent?.sentBy,who).toBe('Team manager');
+  }
+  // They still see themselves.
+  expect(JSON.stringify(await call('outsider','list_team_accounts($1,$2)',[w.eventId,w.team1]))).toContain(EMAIL.outsider);
+ }finally{
+  await db.query('delete from platform_organisers where user_id=$1',[ids.outsider]);
+ }
 });

@@ -377,3 +377,65 @@ it('takes the event before any pass row or team lock, and works out the teams be
     expect(s.indexOf('for key share'), fn).toBeLessThan(row);
   }
 });
+
+// Final review I1: an account whose pass is orphaned counts as unmatched everywhere.
+/** Asha's account holds her pass; she is then removed and added again as "Asha Rao Kumar" with the same portrait. */
+async function reAddedUnderCorrectedName() {
+  const asha = await save('mgr1', 'Asha Rao', EMAIL.member1);
+  await signIn('member1');
+  const old = await passOf('Asha Rao');
+  expect(await heldBy(asha)).toBe(old.id);
+  await setMembers([member('m2', 'Dev Shah', 'Team Principal')]);
+  await setMembers([member('m2', 'Dev Shah', 'Team Principal'), member('m9', 'Asha Rao Kumar', 'Design Engineer', 'm1')]);
+  const fresh = await passOf('Asha Rao Kumar');
+  expect(fresh.id).not.toBe(old.id);
+  return { asha, old, fresh };
+}
+
+it('an account whose member is re-added under a corrected name is listed unmatched, and can be matched by hand', async () => {
+  const { asha, fresh } = await reAddedUnderCorrectedName();
+  expect(fresh.accountId).toBeNull();
+  const listed = (await call<any[]>('mgr1', 'list_team_accounts($1,$2)', [w.eventId, w.team1])).find((a) => a.accountId === asha);
+  expect(listed.passId).toBeNull();
+  expect((await call<any[]>('organiser', 'list_team_accounts($1,$2)', [w.eventId, w.team1])).find((a) => a.accountId === asha).passId).toBeNull();
+  expect(await myPass('member1')).toEqual({ state: 'unmatched', passes: [] });
+  await match('mgr1', asha, fresh.id);
+  expect(await heldBy(asha)).toBe(fresh.id);
+  expect((await passOf('Asha Rao Kumar')).accountId).toBe(asha);
+  expect((await myPass('member1')).passes.map((p: any) => p.passId)).toEqual([fresh.id]);
+});
+
+it('an account whose member is re-added under a corrected name is matched again when its own name is corrected', async () => {
+  const { asha, fresh } = await reAddedUnderCorrectedName();
+  await save('mgr1', 'Asha Rao Kumar', EMAIL.member1, w.team1, asha);
+  expect(await heldBy(asha)).toBe(fresh.id);
+  expect((await call<any[]>('mgr1', 'list_team_accounts($1,$2)', [w.eventId, w.team1])).find((a) => a.accountId === asha).passId).toBe(fresh.id);
+  expect((await myPass('member1')).passes.map((p: any) => p.passId)).toEqual([fresh.id]);
+});
+
+it('my_pass brings in line an account whose pass is orphaned', async () => {
+  const { asha, fresh } = await reAddedUnderCorrectedName();
+  // The account's name is corrected directly, with nothing syncing the team: My ID card does it.
+  await w.db.query('update team_accounts set name=$2 where id=$1', [asha, 'Asha Rao Kumar']);
+  expect((await myPass('member1')).passes.map((p: any) => p.passId)).toEqual([fresh.id]);
+  expect(await heldBy(asha)).toBe(fresh.id);
+});
+
+it('two same-name students re-added under a corrected name are still left alone', async () => {
+  await setMembers([member('m1', 'Asha K'), member('m3', 'Asha K', 'Engineer', 'other'), member('m2', 'Dev Shah')]);
+  const a = await save('mgr1', 'Asha K', 'asha1@x.test'), b = await save('mgr1', 'Asha K', 'asha2@x.test');
+  const [p1, p3] = (await teamPasses()).passes.filter((p: any) => p.name === 'Asha K');
+  await match('mgr1', a, p1.id);
+  await match('mgr1', b, p3.id);
+  // Both removed and added again as "Asha Kumar" with their portraits, then both accounts corrected to match.
+  await setMembers([member('m2', 'Dev Shah')]);
+  await setMembers([member('m2', 'Dev Shah'), member('m11', 'Asha Kumar', 'Design Engineer', 'm1'), member('m13', 'Asha Kumar', 'Engineer', 'other')]);
+  await save('mgr1', 'Asha Kumar', 'asha1@x.test', w.team1, a);
+  await save('mgr1', 'Asha Kumar', 'asha2@x.test', w.team1, b);
+  await teamPasses();
+  const fresh = (await teamPasses()).passes.filter((p: any) => p.name === 'Asha Kumar');
+  expect(fresh).toHaveLength(2);
+  expect(fresh.map((p: any) => p.accountId)).toEqual([null, null]);
+  const listed = (await call<any[]>('mgr1', 'list_team_accounts($1,$2)', [w.eventId, w.team1])).filter((x) => x.accountId === a || x.accountId === b);
+  expect(listed.map((x) => x.passId)).toEqual([null, null]);
+});

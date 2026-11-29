@@ -164,7 +164,9 @@ it('a coordinator across two teams',async()=>{
  expect(await call('coord','manages_team($1,$2)',[w.eventId,w.team2])).toBe(true);
  expect((await db.query("select team_id,coordinator from event_roles where event_id=$1 and user_id=$2 order by team_id=$3 desc",[w.eventId,ids.coord,w.team1])).rows)
   .toEqual([{team_id:w.team1,coordinator:true},{team_id:w.team2,coordinator:true}]);
- expect((await list('mgr1',w.team1)).filter(a=>a.kind==='coordinator')).toEqual([{accountId:null,teamId:w.team1,kind:'coordinator',name:'Ms Coord',email:EMAIL.coord,signedIn:true,passId:null}]);
+ expect((await list('organiser',w.team1)).filter(a=>a.kind==='coordinator')).toEqual([{accountId:null,teamId:w.team1,kind:'coordinator',name:'Ms Coord',email:EMAIL.coord,signedIn:true,passId:null}]);
+ // The team's manager sees the coordinator without her address.
+ expect((await list('mgr1',w.team1)).filter(a=>a.kind==='coordinator')).toEqual([{accountId:null,teamId:w.team1,kind:'coordinator',name:'Ms Coord',email:null,signedIn:true,passId:null}]);
 });
 
 it('an address that has already signed in gets the role at once',async()=>{
@@ -293,3 +295,63 @@ async function spectator(){
  await db.query("update platform_organisers set scope='spectator' where user_id=$1",[ids.invitee]);
  await db.query("insert into event_roles(event_id,user_id,role,email) values($1,$2,'organiser',$3)",[w.eventId,ids.invitee,EMAIL.invitee.toLowerCase()]);
 }
+
+// Final review fixes.
+it('a team manager reads the addresses of their team’s accounts, but not of its coordinator or other team managers',async()=>{
+ await imp(sheet(),false);
+ await invite('co.manager@x.test');
+ const shown=(l:any[])=>l.map(a=>a.email===null?'(blank)':a.email).sort();
+ const mine=await list('mgr1',w.team1);
+ // The rows are kept: the coordinator, the invited co-manager and the caller's own manager row.
+ expect(shown(mine.filter(a=>!a.accountId))).toEqual(['(blank)','(blank)',EMAIL.mgr1]);
+ expect(mine.find(a=>a.kind==='coordinator')).toMatchObject({name:'Ms Iyer',email:null});
+ expect(shown(mine.filter(a=>a.accountId))).toEqual(['asha@x.test','head@x.test','ravi@x.test']);
+ const staff=await list('organiser',w.team1);
+ expect(shown(staff.filter(a=>!a.accountId))).toEqual(['co.manager@x.test',EMAIL.mgr1,'teacher@x.test']);
+ expect(await list('chair',w.team1)).toEqual(staff);
+});
+
+it('a team manager cannot add an account on another team manager’s address, but may on their own',async()=>{
+ const generic={code:'22023',message:'This address cannot be added to the team.'};
+ await invite('co.manager@x.test');
+ await db.query("insert into event_roles(event_id,user_id,role,team_id,email) values($1,$2,'team_manager',$3,$4)",[w.eventId,ids.member1,w.team1,EMAIL.member1]);
+ const before=await state();
+ await expect(save('mgr1',w.team1,null,'Co Manager','co.manager@x.test')).rejects.toMatchObject(generic);
+ await expect(save('mgr1',w.team1,null,'Member One',' Member1@X.test')).rejects.toMatchObject(generic);
+ expect(await state()).toEqual(before);
+ const asha=await addAccount('asha@x.test');
+ await expect(save('mgr1',w.team1,asha,'Asha',EMAIL.member1)).rejects.toMatchObject(generic);
+ expect(await save('mgr1',w.team1,null,'Meera Nair',EMAIL.mgr1)).toEqual(expect.any(String));
+ // Staff still may.
+ expect(await save('organiser',w.team1,null,'Co Manager','co.manager@x.test')).toEqual(expect.any(String));
+});
+
+it('staff are not told that a hidden administrator’s or the owner’s address is event staff',async()=>{
+ const generic='This address cannot be added to the team.';
+ await db.query("insert into platform_organisers(user_id,email,scope,granted_by,hide_identity) values($1,$2,'platform',$3,true) on conflict(user_id) do update set hide_identity=true",[ids.outsider,EMAIL.outsider,ids.admin]);
+ try{
+  await db.query("insert into event_roles(event_id,user_id,role,email) values($1,$2,'organiser',$3),($1,$4,'organiser',$5)",[w.eventId,ids.outsider,EMAIL.outsider,ids.admin,EMAIL.admin]);
+  for(const addr of [EMAIL.outsider,EMAIL.admin]){
+   await expect(save('organiser',w.team1,null,'X',addr),addr).rejects.toMatchObject({code:'22023',message:generic});
+   expect((await imp([R(1,'1','X',addr)],true)).errors,addr).toEqual([{row:1,message:generic}]);
+  }
+  // A visible member of staff is still named as staff.
+  await expect(save('organiser',w.team1,null,'V',EMAIL.judgeV)).rejects.toMatchObject({code:'22023',message:'This address is already event staff.'});
+ }finally{
+  await db.query('delete from platform_organisers where user_id=$1',[ids.outsider]);
+ }
+});
+
+it('an address from the sheet in mixed case with a trailing space is claimed by a sign-in in lower case',async()=>{
+ const original=(await db.query<{email:string}>('select email from auth.users where id=$1',[ids.member1])).rows[0].email;
+ await db.query('update auth.users set email=$2 where id=$1',[ids.member1,'asha.k@x.test']);
+ try{
+  expect(await imp([R(1,'1','Asha K','Asha.K@X.test ')],false)).toMatchObject({added:1,errors:[]});
+  expect((await state()).accounts).toEqual([{team_id:w.team1,email:'asha.k@x.test',name:'Asha K',user_id:null}]);
+  expect(await call('member1','claim_invitations()')).toBe(1);
+  expect((await state()).accounts).toEqual([{team_id:w.team1,email:'asha.k@x.test',name:'Asha K',user_id:ids.member1}]);
+  expect(await call('member1','on_team($1,$2)',[w.eventId,w.team1])).toBe(true);
+ }finally{
+  await db.query('update auth.users set email=$2 where id=$1',[ids.member1,original]);
+ }
+});

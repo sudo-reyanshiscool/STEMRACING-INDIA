@@ -47,7 +47,7 @@ it('a coordinator of two teams has one pass', async () => {
   // Only the coordinator and staff act on it.
   for (const who of ['mgr1', 'mgr2', 'judgeV', 'outsider', null] as const) {
     for (const [fn, args] of [['pass_link($1)', [id]], ['reset_pass($1)', [id]], ['present_pass($1)', [id]], ['set_manager_pass_name($1,$2)', [id, 'Someone']],
-      ['set_pass_portrait($1,$2,$3)', [id, jpeg, null]], ['my_pass_link($1)', [id]]] as const)
+      ['set_pass_portrait($1,$2,$3)', [id, jpeg, null]], ['set_pass_portrait($1,$2)', [id, jpeg]], ['my_pass_link($1)', [id]]] as const)
       await expect(call(who, fn, [...args]), `${who} ${fn}`).rejects.toMatchObject(DENIED);
   }
   await call('coord', 'set_manager_pass_name($1,$2)', [id, 'Priya Menon']);
@@ -258,4 +258,40 @@ it('takes the coordinator lock where a pass is made, folded in or removed', asyn
   await w.db.query("insert into invitations(event_id,email,role,team_id,display_name,coordinator) values($1,$2,'team_manager',$3,'Priya Menon',true)", [w.eventId, EMAIL.coord, w.team2]);
   expect(await coordinatorLockHeld('coord', 'select claim_invitations()')).toBe(true);
   expect(await coordPass()).toBeDefined();
+});
+
+// Final review fixes.
+it('the Paddock Passes page carries a coordinator\'s own card, and nothing new on any other pass', async () => {
+  await schools('Delhi Public School', 'Modern School');
+  await coordinate('1', '2');
+  for (const [who, team] of [['coord', w.team1], ['coord', w.team2], ['organiser', w.team1]] as [Who, string][]) {
+    const page = await teamPasses(who, team);
+    const own = page.passes.find((p: any) => p.kind === 'coordinator');
+    expect(own.card.teams.map((t: any) => t.number), `${who} ${team}`).toEqual(['1', '2']);
+    expect(own.card.team, `${who} ${team}`).toEqual({ number: null, name: 'Delhi Public School and others', school: '' });
+    expect(own.card).toHaveProperty('activities');
+    expect(own.card).toHaveProperty('stream', null);
+    for (const secret of ['portrait', 'pulseKey', 'now']) expect(own.card).not.toHaveProperty(secret);
+    for (const other of page.passes.filter((p: any) => p.kind !== 'coordinator')) expect(other).not.toHaveProperty('card');
+  }
+  // With one team, the card is that team's.
+  await dropRole('coord', w.team2);
+  expect((await teamPasses('coord', w.team1)).passes.find((p: any) => p.kind === 'coordinator').card.team).toEqual({ number: '1', name: 'Team One', school: 'Delhi Public School' });
+});
+
+it('student and manager rows of the Paddock Passes page have no card', async () => {
+  await w.db.query('insert into team_media_details(event_id,team_id,members) values($1,$2,$3::jsonb)', [w.eventId, w.team1, memberList]);
+  const passes = (await teamPasses('mgr1')).passes;
+  expect(passes.map((p: any) => p.kind).sort()).toEqual(['manager', 'student']);
+  for (const p of passes) expect(p).not.toHaveProperty('card');
+});
+
+it('a coordinator is asked for her own name, and a blank first school reads without a leading space', async () => {
+  await coordinate('1', '2');
+  const id = (await coordPass()).id;
+  await expect(call('coord', 'set_manager_pass_name($1,$2)', [id, ''])).rejects.toMatchObject({ code: '22023', message: 'enter the coordinator\'s name, up to 100 characters' });
+  const own = (await teamPasses('mgr1')).passes.find((p: any) => p.kind === 'manager');
+  await expect(call('mgr1', 'set_manager_pass_name($1,$2)', [own.id, ''])).rejects.toMatchObject({ code: '22023', message: 'enter the manager\'s name, up to 100 characters' });
+  await schools('', 'Modern School');
+  expect((await myPass('coord')).passes[0].team).toEqual({ number: null, name: 'and others', school: '' });
 });
