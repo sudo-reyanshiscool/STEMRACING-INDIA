@@ -9,7 +9,10 @@
 -- (2) each team's sync lock, pass_sync_lock, teams in ascending id; (2b) the event's coordinator lock,
 -- pass_coordinator_lock, events in ascending id; (3) only then pass and account rows.
 -- A coordinator pass spans teams, so it cannot sit under any one team's lock: it has its own, one per event, and a
--- transaction takes it only after every team lock it will take. A transaction that brings several teams in line
+-- transaction takes it only after every team lock it will take, and only when coordinator work is pending (a pass to
+-- create or remove, or a manager pass to fold into it or out of it), decided under the team's lock and re-checked by
+-- every statement under the coordinator lock. A sync, page load, sign-in or import with nothing to change for a
+-- coordinator never takes it, so a coordinated event's teams still sync side by side. A transaction that brings several teams in line
 -- (My ID card, a sign-in, an import) therefore takes all their team locks first; one that spans events (a sign-in)
 -- takes the coordinator locks it may need, in ascending event id, before writing anything. Under the coordinator lock
 -- the only rows written without their team's lock are the coordinator pass and its door checks; a team's own rows
@@ -36,6 +39,16 @@ create function pass_coordinator_teams(p_event uuid,p_user uuid) returns jsonb l
    order by case when t.number ~ '^[0-9]{1,9}$' then t.number::int end nulls last,t.number,t.id),'[]')
  from teams t where t.event_id=p_event
   and exists(select 1 from event_roles r where r.event_id=p_event and r.team_id=t.id and r.user_id=p_user and r.role='team_manager' and r.coordinator)
+$$;
+-- Whether a team's sync has coordinator work: a marked team manager with no coordinator pass, or still with a manager
+-- pass for this team; or a team manager of this team who holds a coordinator pass but no longer has the mark anywhere.
+-- Asked under the team's lock, where its own marks cannot change (pass_follow_roles takes that lock too).
+create function pass_coordinator_work(p_event uuid,p_team uuid) returns boolean language sql stable security definer set search_path = public, pg_temp as $$
+ select exists(select 1 from event_roles r where r.event_id=p_event and r.team_id=p_team and r.role='team_manager' and (
+  (r.coordinator and (not exists(select 1 from passes k where k.event_id=p_event and k.kind='coordinator' and k.user_id=r.user_id)
+    or exists(select 1 from passes m where m.event_id=p_event and m.team_id=p_team and m.kind='manager' and m.user_id=r.user_id)))
+  or (not r.coordinator and exists(select 1 from passes k where k.event_id=p_event and k.kind='coordinator' and k.user_id=r.user_id)
+    and not exists(select 1 from event_roles x where x.event_id=p_event and x.user_id=r.user_id and x.role='team_manager' and x.coordinator))))
 $$;
 -- What a coordinator's card shows for "team": the team itself when there is one, else the first team's school (and others).
 create function pass_coordinator_team(ts jsonb) returns jsonb language sql immutable set search_path = public, pg_temp as $$
@@ -112,9 +125,9 @@ create or replace function pass_sync_tail(p_event uuid,p_team uuid) returns void
 declare u uuid; coord boolean;
 begin
  perform match_team_accounts(p_event,p_team);
- -- Someone on the team who is, or was, a coordinator: the coordinator lock (step 2b), after this team's.
- coord:=exists(select 1 from event_roles r where r.event_id=p_event and r.team_id=p_team and r.role='team_manager'
-  and (r.coordinator or exists(select 1 from passes k where k.event_id=p_event and k.kind='coordinator' and k.user_id=r.user_id)));
+ -- Coordinator work pending on this team: the coordinator lock (step 2b), after this team's. Each statement below
+ -- re-checks under it, as another team's sync may have made or removed the pass meanwhile.
+ coord:=pass_coordinator_work(p_event,p_team);
  if coord then
   perform pass_coordinator_lock(p_event);
   for u in select distinct r.user_id from event_roles r where r.event_id=p_event and r.team_id=p_team and r.role='team_manager' and r.coordinator order by 1 loop
@@ -243,9 +256,11 @@ end $$;
 
 -- Claiming on sign-in (0063), with coordinators. The teams are worked out first: the unclaimed accounts' teams, and the
 -- teams of the address's team_manager invitations (a coordinator's mark that changes there brings that team in line).
--- Then every lock, in the file's order: the events, those teams, and the coordinator lock of each event that has
--- coordinators. Only the accounts of teams worked out here are claimed. Last, the coordinator pass at each event where
--- this sign-in gave the address the mark.
+-- Then every lock, in the file's order: the events, those teams, and the coordinator lock of each event where there is
+-- coordinator work: an invitation of this address carrying the mark, a mark of theirs without its pass, or coordinator
+-- work on one of their account teams. A student signing in with none of these takes no coordinator lock. Only the
+-- accounts of teams worked out here are claimed. Last, the coordinator pass at each event where the address holds the
+-- mark and has no pass yet.
 create or replace function claim_event_invitations() returns int language plpgsql security definer set search_path = public, pg_temp as $$
 declare n int:=0; inv record; me text; accounts int; evs uuid[]; tms uuid[]; evts uuid[]; locks uuid[]; i int; x uuid;
 begin
@@ -258,8 +273,10 @@ begin
  select coalesce(array_agg(distinct y order by y),'{}') into evts from (select event_id y from invitations where email=me union select unnest(evs)) q;
  perform 1 from events where id=any(evts) order by id for key share;
  foreach x in array locks loop perform pass_sync_lock(x); end loop;
- for x in select y from unnest(evts) y where event_active(y) and (exists(select 1 from event_roles r where r.event_id=y and r.role='team_manager' and r.coordinator)
-   or exists(select 1 from invitations v where v.event_id=y and v.coordinator) or exists(select 1 from passes k where k.event_id=y and k.kind='coordinator')) order by y loop
+ for x in select y from unnest(evts) y where event_active(y) and (exists(select 1 from invitations v where v.event_id=y and v.email=me and v.coordinator)
+   or (exists(select 1 from event_roles r where r.event_id=y and r.user_id=auth.uid() and r.role='team_manager' and r.coordinator)
+    and not exists(select 1 from passes k where k.event_id=y and k.kind='coordinator' and k.user_id=auth.uid()))
+   or exists(select 1 from unnest(evs,tms) a(e,t) where a.e=y and pass_coordinator_work(a.e,a.t))) order by y loop
   perform pass_coordinator_lock(x);
  end loop;
  for inv in select * from invitations where email=me and event_active(event_id) for update loop
@@ -280,7 +297,8 @@ begin
    raise warning 'passes not brought in line for team %: %',tms[i],sqlerrm;
   end;
  end loop;
- for x in select distinct r.event_id from event_roles r where r.user_id=auth.uid() and r.role='team_manager' and r.coordinator and r.event_id=any(evts) and event_active(r.event_id) order by 1 loop
+ for x in select distinct r.event_id from event_roles r where r.user_id=auth.uid() and r.role='team_manager' and r.coordinator and r.event_id=any(evts) and event_active(r.event_id)
+   and not exists(select 1 from passes k where k.event_id=r.event_id and k.kind='coordinator' and k.user_id=auth.uid()) order by 1 loop
   begin
    perform coordinator_pass_sync(x,auth.uid());
   exception when others then
@@ -451,7 +469,7 @@ begin
 end $$;
 
 -- ---------------------------------------------------------------------------------------------------------------
-revoke execute on function pass_coordinator_lock(uuid),pass_coordinator_teams(uuid,uuid),pass_coordinator_team(jsonb),pass_holder(passes),pass_holders(uuid),
+revoke execute on function pass_coordinator_lock(uuid),pass_coordinator_work(uuid,uuid),pass_coordinator_teams(uuid,uuid),pass_coordinator_team(jsonb),pass_holder(passes),pass_holders(uuid),
  pass_guard(uuid),owns_pass(passes),coordinator_pass_sync(uuid,uuid),pass_sync_tail(uuid,uuid),pass_follow_roles(),my_pass(uuid),claim_event_invitations(),
  pass_card_data(passes),team_passes(uuid,uuid),set_manager_pass_name(uuid,text),pass_issue_link(passes),present_pass(uuid),
  check_pass(uuid,text,text,uuid,text),door_list(uuid),pass_arrivals(uuid) from public,anon,authenticated;

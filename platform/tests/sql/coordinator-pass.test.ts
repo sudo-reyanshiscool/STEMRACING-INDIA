@@ -201,3 +201,61 @@ it('one coordinator lock key, written once', async () => {
   const fns = (await w.db.query<any>("select proname from pg_proc where pronamespace='public'::regnamespace and prosrc like '%stem_racing_pass_coordinator%'")).rows.map((r: any) => r.proname);
   expect(fns).toEqual(['pass_coordinator_lock']);
 });
+
+// Fix round 1: the coordinator lock is taken only when there is coordinator work.
+/** Runs `sql` as `who` in one transaction and says whether the event's coordinator lock was held at its end. */
+async function coordinatorLockHeld(who: Who | null, sql: string, params: unknown[] = []): Promise<boolean> {
+  const run = async (q: (s: string, p?: unknown[]) => Promise<{ rows: any[] }>) => {
+    await q('begin');
+    try {
+      await q(sql, params);
+      return (await q(`select exists(select 1 from pg_locks l, (select hashtext('stem_racing_pass_coordinator:'||$1::text)::bigint k) h
+        where l.locktype='advisory' and l.pid=pg_backend_pid() and l.objsubid=1 and l.objid=(h.k & 4294967295)::oid and l.classid=((h.k>>32) & 4294967295)::oid) held`, [w.eventId])).rows[0].held;
+    } finally { await q('commit'); }
+  };
+  return who === null ? run((s, p) => w.db.query(s, p) as any) : as(w.db, who, run);
+}
+const memberList = JSON.stringify([{ id: 'm1', name: 'Asha Rao', role: 'Design Engineer', fileName: 'm1.jpg', photoMime: 'image/jpeg', photoBase64: Buffer.from('p').toString('base64') }]);
+
+it('a coordinated team syncs without the coordinator lock when nothing would change', async () => {
+  await coordinate('1', '2');
+  await call('mgr1', 'save_team_account($1,$2,$3,$4,$5)', [w.eventId, w.team1, null, 'Asha Rao', EMAIL.member1]);
+  // The check sees the lock when it is taken.
+  expect(await coordinatorLockHeld(null, 'select pass_coordinator_lock($1)', [w.eventId])).toBe(true);
+  expect(await coordinatorLockHeld(null, 'insert into team_media_details(event_id,team_id,members) values($1,$2,$3::jsonb) on conflict(event_id,team_id) do update set members=excluded.members',
+    [w.eventId, w.team1, memberList])).toBe(false);
+  expect(await coordinatorLockHeld('mgr1', 'select team_passes($1,$2)', [w.eventId, w.team1])).toBe(false);
+  expect(await coordinatorLockHeld('coord', 'select team_passes($1,$2)', [w.eventId, w.team2])).toBe(false);
+  expect(await coordinatorLockHeld('organiser', 'select team_passes($1,$2)', [w.eventId, w.team1])).toBe(false);
+  expect(await coordinatorLockHeld('coord', 'select my_pass($1)', [w.eventId])).toBe(false);
+  expect(await coordinatorLockHeld('member1', 'select claim_invitations()')).toBe(false);
+  expect((await w.db.query<any>('select user_id from team_accounts where email=$1', [EMAIL.member1])).rows[0].user_id).toBe(ids.member1);
+  expect(await coordinatorLockHeld('organiser', 'select import_team_accounts($1,$2::jsonb,false)',
+    [w.eventId, JSON.stringify([{ row: 1, team: '2', name: 'Dev Shah', email: EMAIL.member2, role: '' }])])).toBe(false);
+  expect((await coordPass())).toBeDefined();
+});
+
+it('takes the coordinator lock where a pass is made, folded in or removed', async () => {
+  await coordinate('1', '2');
+  // A missing coordinator pass, made by My ID card.
+  await w.db.query("delete from passes where event_id=$1 and kind='coordinator'", [w.eventId]);
+  expect(await coordinatorLockHeld('coord', 'select my_pass($1)', [w.eventId])).toBe(true);
+  expect(await coordPass()).toBeDefined();
+  // A team manager marked: their manager pass is folded into a new coordinator pass.
+  await teamPasses('mgr1');
+  expect(await coordinatorLockHeld('organiser', 'select import_team_accounts($1,$2::jsonb,false)',
+    [w.eventId, JSON.stringify([{ row: 1, team: '1', name: 'Meera Nair', email: EMAIL.mgr1, role: 'coordinator' }])])).toBe(true);
+  expect((await passesOf('mgr1')).map((p) => p.kind)).toEqual(['coordinator']);
+  // The last mark cleared: the pass goes on the team's sync.
+  await w.db.query("update event_roles set coordinator=false where event_id=$1 and user_id=$2", [w.eventId, ids.coord]);
+  expect(await coordPass()).toBeUndefined();
+  // A stale coordinator pass (mark cleared without a sync) is removed by the next sync of the team, under the lock.
+  await w.db.query("insert into passes(event_id,kind,user_id) values($1,'coordinator',$2)", [w.eventId, ids.coord]);
+  expect(await coordinatorLockHeld('organiser', 'select team_passes($1,$2)', [w.eventId, w.team1])).toBe(true);
+  expect(await coordPass()).toBeUndefined();
+  // A coordinator signing in for the first time.
+  await w.db.query("delete from event_roles where event_id=$1 and user_id=$2", [w.eventId, ids.coord]);
+  await w.db.query("insert into invitations(event_id,email,role,team_id,display_name,coordinator) values($1,$2,'team_manager',$3,'Priya Menon',true)", [w.eventId, EMAIL.coord, w.team2]);
+  expect(await coordinatorLockHeld('coord', 'select claim_invitations()')).toBe(true);
+  expect(await coordPass()).toBeDefined();
+});
