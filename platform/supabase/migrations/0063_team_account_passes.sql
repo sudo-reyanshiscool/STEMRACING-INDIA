@@ -3,18 +3,37 @@
 -- or an organiser. A signed-in student then fetches a link for their own pass, with no team manager in between. A team
 -- manager whose account is matched to a student pass carries only that one: their manager pass goes, and its door
 -- checks move to the student pass first.
+--
+-- Lock order. Every path here that touches passes or accounts takes its locks in this order, so no two can wait on each
+-- other: (1) the event row (key share; an account change takes it for update), events in ascending id; (2) each team's
+-- sync lock, pass_sync_lock, teams in ascending id; (3) only then pass and account rows. Saving a team's details takes
+-- the event first too, then fires the full sync, which follows the same order.
 
 -- ---------------------------------------------------------------------------------------------------------------
 -- The account's pass. Deleting the pass lets go of it; one pass is held by at most one account.
 alter table team_accounts add column pass_id uuid references passes(id) on delete set null;
 create unique index team_accounts_pass on team_accounts(pass_id) where pass_id is not null;
+-- Set by a hand match or a hand unmatch, which is the last word: matching by name then leaves the account alone. Cleared
+-- when the account's name or address changes.
+alter table team_accounts add column no_auto_match boolean not null default false;
+
+-- One team's sync lock (step 2 of the lock order). The only place its key is written.
+create function pass_sync_lock(p_team uuid) returns void language sql security definer set search_path = public, pg_temp as $$
+ select pg_advisory_xact_lock(hashtext('stem_racing_pass_sync:'||p_team::text))
+$$;
+-- Whether the team has submitted a non-empty member list, read from the stored size so the portraits are not read.
+-- An empty array is stored in at most the size of a bare '[]'; any member makes it larger.
+create function team_has_member_list(p_event uuid,p_team uuid) returns boolean language sql stable security definer set search_path = public, pg_temp as $$
+ select exists(select 1 from team_media_details where event_id=p_event and team_id=p_team and coalesce(pg_column_size(members),0)>pg_column_size('[]'::jsonb))
+$$;
 
 -- Match each of the team's unmatched accounts to the one live, unheld student pass with the same name. A name that two
 -- unmatched accounts share, or that two such passes share, is left for the team manager to match by hand, so two
--- students with the same name are never guessed at and never given one pass between them.
+-- students with the same name are never guessed at and never given one pass between them. An account matched or
+-- unmatched by hand is never changed here, but still counts when deciding whether a name is shared.
 create function match_team_accounts(p_event uuid,p_team uuid) returns void language sql security definer set search_path = public, pg_temp as $$
- with acc as (select a.id,pass_name_key(a.name) k from team_accounts a where a.event_id=p_event and a.team_id=p_team and a.pass_id is null),
- one_acc as (select k,min(id::text)::uuid id from acc group by k having count(*)=1),
+ with acc as (select a.id,pass_name_key(a.name) k,a.no_auto_match hand from team_accounts a where a.event_id=p_event and a.team_id=p_team and a.pass_id is null),
+ one_acc as (select k,min(id::text)::uuid id from acc group by k having count(*)=1 and not bool_or(hand)),
  free as (select p.id,p.name_key k from passes p where p.event_id=p_event and p.team_id=p_team and p.kind='student' and p.orphaned_at is null and p.name_key<>''
    and not exists(select 1 from team_accounts x where x.pass_id=p.id)),
  one_pass as (select k,min(id::text)::uuid id from free group by k having count(*)=1)
@@ -22,13 +41,30 @@ create function match_team_accounts(p_event uuid,p_team uuid) returns void langu
 $$;
 
 -- ---------------------------------------------------------------------------------------------------------------
+-- The account half of a sync, run under the caller's locks: match accounts by name, then the team's manager passes.
+create function pass_sync_tail(p_event uuid,p_team uuid) returns void language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+ perform match_team_accounts(p_event,p_team);
+ -- A team manager signed in to an account matched to a student pass carries that pass alone. Their door checks move to it first.
+ update pass_checks c set pass_id=a.pass_id from passes p join team_accounts a on a.event_id=p.event_id and a.team_id=p.team_id and a.user_id=p.user_id
+  where c.pass_id=p.id and p.event_id=p_event and p.team_id=p_team and p.kind='manager' and a.pass_id is not null;
+ delete from passes p using team_accounts a where p.event_id=p_event and p.team_id=p_team and p.kind='manager'
+  and a.event_id=p_event and a.team_id=p_team and a.user_id=p.user_id and a.pass_id is not null;
+ insert into passes(event_id,team_id,kind,user_id) select distinct p_event,p_team,'manager',r.user_id from event_roles r
+  where r.event_id=p_event and r.team_id=p_team and r.role='team_manager'
+   and not exists(select 1 from team_accounts a where a.event_id=p_event and a.team_id=p_team and a.user_id=r.user_id and a.pass_id is not null)
+  on conflict(event_id,team_id,user_id) where kind='manager' do nothing;
+ delete from passes where event_id=p_event and team_id=p_team and kind='manager'
+  and user_id not in (select r.user_id from event_roles r where r.event_id=p_event and r.team_id=p_team and r.role='team_manager');
+end $$;
+
 -- Brings the team's passes in line with its members, managers and accounts (0060, with the account rules added).
 create or replace function pass_sync(p_event uuid,p_team uuid) returns void language plpgsql security definer set search_path = public, pg_temp as $$
 declare m jsonb; live text[]; hit uuid; h text; nk text;
 begin
  -- The event first, as saving a team's details does, so the two can never wait on each other. Then one sync per team at a time.
  perform 1 from events where id=p_event for key share;
- perform pg_advisory_xact_lock(hashtext('stem_racing_pass_sync:'||p_team::text));
+ perform pass_sync_lock(p_team);
  select coalesce(array_agg(x->>'id'),'{}') into live from team_media_details d, jsonb_array_elements(d.members) x where d.event_id=p_event and d.team_id=p_team;
  for m in select x from team_media_details d, jsonb_array_elements(d.members) x where d.event_id=p_event and d.team_id=p_team loop
   h:=md5(coalesce(m->>'photoBase64','')); nk:=pass_name_key(m->>'name');
@@ -48,18 +84,16 @@ begin
  update passes set orphaned_at=clock_timestamp() where event_id=p_event and team_id=p_team and kind='student' and not (member_id=any(live)) and orphaned_at is null;
  delete from passes p where p.event_id=p_event and p.team_id=p_team and p.kind='student' and not (p.member_id=any(live))
   and ((p.holder_secret is null and p.claim_hash is null and not exists(select 1 from team_accounts a where a.pass_id=p.id)) or p.orphaned_at<clock_timestamp()-interval '7 days');
- perform match_team_accounts(p_event,p_team);
- -- A team manager signed in to an account matched to a student pass carries that pass alone. Their door checks move to it first.
- update pass_checks c set pass_id=a.pass_id from passes p join team_accounts a on a.event_id=p.event_id and a.team_id=p.team_id and a.user_id=p.user_id
-  where c.pass_id=p.id and p.event_id=p_event and p.team_id=p_team and p.kind='manager' and a.pass_id is not null;
- delete from passes p using team_accounts a where p.event_id=p_event and p.team_id=p_team and p.kind='manager'
-  and a.event_id=p_event and a.team_id=p_team and a.user_id=p.user_id and a.pass_id is not null;
- insert into passes(event_id,team_id,kind,user_id) select distinct p_event,p_team,'manager',r.user_id from event_roles r
-  where r.event_id=p_event and r.team_id=p_team and r.role='team_manager'
-   and not exists(select 1 from team_accounts a where a.event_id=p_event and a.team_id=p_team and a.user_id=r.user_id and a.pass_id is not null)
-  on conflict(event_id,team_id,user_id) where kind='manager' do nothing;
- delete from passes where event_id=p_event and team_id=p_team and kind='manager'
-  and user_id not in (select r.user_id from event_roles r where r.event_id=p_event and r.team_id=p_team and r.role='team_manager');
+ perform pass_sync_tail(p_event,p_team);
+end $$;
+
+-- The light sync: accounts and managers only, without reading the member list. For account changes, sign-in and
+-- My ID card; the member list is followed by the full sync, from its own trigger and from the Paddock Passes page.
+create function pass_sync_accounts(p_event uuid,p_team uuid) returns void language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+ perform 1 from events where id=p_event for key share;
+ perform pass_sync_lock(p_team);
+ perform pass_sync_tail(p_event,p_team);
 end $$;
 
 -- ---------------------------------------------------------------------------------------------------------------
@@ -103,11 +137,17 @@ create function my_pass(p_event uuid) returns jsonb language plpgsql security de
 declare t uuid; p passes; ps jsonb:='[]'; st text;
 begin
  if auth.uid() is null or not event_active(p_event) then return jsonb_build_object('state','none','passes',ps); end if;
- -- Bring the caller's teams in line first, so an account whose team has not been synced since it was added is matched now.
- for t in select team_id from team_accounts where event_id=p_event and user_id=auth.uid()
-  union select team_id from event_roles where event_id=p_event and user_id=auth.uid() and role='team_manager' and team_id is not null loop
+ -- Bring a team in line first only when something is waiting there: an account left unmatched on a team with a member
+ -- list (it may have been added before anything synced the team), or a team manager whose manager pass is missing or
+ -- should have gone. A student whose account already holds its pass takes no lock and writes nothing.
+ for t in select a.team_id from team_accounts a where a.event_id=p_event and a.user_id=auth.uid() and a.pass_id is null and not a.no_auto_match
+   and team_has_member_list(p_event,a.team_id)
+  union select r.team_id from event_roles r where r.event_id=p_event and r.user_id=auth.uid() and r.role='team_manager' and r.team_id is not null
+   and exists(select 1 from passes x where x.event_id=p_event and x.team_id=r.team_id and x.kind='manager' and x.user_id=auth.uid())
+    = exists(select 1 from team_accounts a where a.event_id=p_event and a.team_id=r.team_id and a.user_id=auth.uid() and a.pass_id is not null)
+  order by 1 loop
   begin
-   perform pass_sync(p_event,t);
+   perform pass_sync_accounts(p_event,t);
   exception when others then
    raise warning 'passes not brought in line for team %: %',t,sqlerrm;
   end;
@@ -121,32 +161,32 @@ begin
   end if;
  end loop;
  st:=case when jsonb_array_length(ps)>0 then 'ready'
-  when exists(select 1 from team_accounts a join team_media_details d on d.event_id=a.event_id and d.team_id=a.team_id where a.event_id=p_event and a.user_id=auth.uid()
-   and jsonb_typeof(d.members)='array' and jsonb_array_length(d.members)>0) then 'unmatched'
+  when exists(select 1 from team_accounts a where a.event_id=p_event and a.user_id=auth.uid() and team_has_member_list(p_event,a.team_id)) then 'unmatched'
   when exists(select 1 from team_accounts a where a.event_id=p_event and a.user_id=auth.uid()) then 'no-list'
   else 'none' end;
  return jsonb_build_object('state',st,'passes',ps);
 end $$;
 
--- Match an account to a student pass of its team by hand, or take its pass back (null).
+-- Match an account to a student pass of its team by hand, or take its pass back (null). Either is the last word:
+-- matching by name leaves the account alone afterwards, until its name or address changes.
 create function set_team_account_pass(p_account uuid,p_pass uuid) returns void language plpgsql security definer set search_path = public, pg_temp as $$
 declare a team_accounts;
 begin
  select * into a from team_accounts where id=p_account;
  if a.id is null then raise exception 'passes are for the team and event organisers' using errcode='42501'; end if;
  perform pass_team_access(a.event_id,a.team_id);
- -- The same locks as pass_sync, in the same order, so a match cannot race the team's sync.
+ -- The file's lock order, so a match cannot race the team's sync.
  perform 1 from events where id=a.event_id for key share;
- perform pg_advisory_xact_lock(hashtext('stem_racing_pass_sync:'||a.team_id::text));
+ perform pass_sync_lock(a.team_id);
  select * into a from team_accounts where id=p_account for update;
  if a.id is null then raise exception 'passes are for the team and event organisers' using errcode='42501'; end if;
  if p_pass is not null and not exists(select 1 from passes p where p.id=p_pass and p.event_id=a.event_id and p.team_id=a.team_id and p.kind='student' and p.orphaned_at is null
   and not exists(select 1 from team_accounts x where x.pass_id=p.id and x.id<>a.id)) then
   raise exception 'choose a student pass of this team that no other account holds' using errcode='22023';
  end if;
- update team_accounts set pass_id=p_pass where id=a.id and pass_id is distinct from p_pass;
+ update team_accounts set pass_id=p_pass,no_auto_match=true where id=a.id;
  perform audit_write(a.event_id,'match','team_accounts',a.id::text,jsonb_build_object('team',a.team_id));
- perform pass_sync(a.event_id,a.team_id);
+ perform pass_sync_accounts(a.event_id,a.team_id);
 end $$;
 
 -- ---------------------------------------------------------------------------------------------------------------
@@ -177,12 +217,19 @@ end $$;
 -- Accounts (0062), now bringing passes in line. A pass problem never fails a sign-in, a save or an import: the team's
 -- passes are brought in line the next time anything syncs them.
 
--- Claiming on sign-in. The events are locked before the accounts, in the order pass_sync locks them.
+-- Claiming on sign-in. Every lock is taken first, in the file's order: the events of this address's invitations and
+-- unclaimed accounts, then those accounts' teams. Only the accounts of teams locked here are claimed, so an account
+-- added meanwhile waits for the next sign-in rather than being claimed out of order.
 create or replace function claim_event_invitations() returns int language plpgsql security definer set search_path = public, pg_temp as $$
-declare n int:=0; inv record; me text; accounts int; touched jsonb; t jsonb;
+declare n int:=0; inv record; me text; accounts int; evs uuid[]; tms uuid[]; i int;
 begin
  select lower(btrim(email)) into me from auth.users where id=auth.uid() and email_confirmed_at is not null;
  if me is null or me='' then return 0; end if;
+ perform 1 from events where id in (select event_id from invitations where email=me union select event_id from team_accounts where email=me and user_id is null)
+  order by id for key share;
+ select coalesce(array_agg(event_id order by team_id),'{}'),coalesce(array_agg(team_id order by team_id),'{}') into evs,tms
+  from (select distinct event_id,team_id from team_accounts where email=me and user_id is null and event_active(event_id)) x;
+ for i in 1..coalesce(array_length(tms,1),0) loop perform pass_sync_lock(tms[i]); end loop;
  for inv in select * from invitations where email=me and event_active(event_id) for update loop
   insert into event_roles(event_id,user_id,role,panel,team_id,email,display_name,coordinator)
    values(inv.event_id,auth.uid(),inv.role,inv.panel,inv.team_id,me,inv.display_name,inv.coordinator)
@@ -192,14 +239,13 @@ begin
   if inv.display_name<>'' then update event_roles set display_name=inv.display_name where event_id=inv.event_id and user_id=auth.uid(); end if;
   delete from invitations where id=inv.id; n:=n+1;
  end loop;
- perform 1 from events where id in (select event_id from team_accounts where email=me and user_id is null) order by id for key share;
- with u as (update team_accounts set user_id=auth.uid() where email=me and user_id is null and event_active(event_id) returning event_id,team_id)
- select count(*)::int,coalesce(jsonb_agg(distinct jsonb_build_object('e',event_id,'t',team_id)),'[]') into accounts,touched from u;
- for t in select * from jsonb_array_elements(touched) loop
+ update team_accounts set user_id=auth.uid() where email=me and user_id is null and event_active(event_id) and team_id=any(tms);
+ get diagnostics accounts=row_count;
+ for i in 1..coalesce(array_length(tms,1),0) loop
   begin
-   perform pass_sync((t->>'e')::uuid,(t->>'t')::uuid);
+   perform pass_sync_accounts(evs[i],tms[i]);
   exception when others then
-   raise warning 'passes not brought in line for team %: %',t->>'t',sqlerrm;
+   raise warning 'passes not brought in line for team %: %',tms[i],sqlerrm;
   end;
  end loop;
  return n+accounts;
@@ -242,6 +288,7 @@ begin
   raise exception 'only event staff or the team''s manager can change its accounts' using errcode='42501';
  end if;
  perform 1 from events where id=p_event for update;
+ perform pass_sync_lock(p_team);
  if p_account is not null then
   select * into old from team_accounts where id=p_account and event_id=p_event and team_id=p_team for update;
   if not found then raise exception 'only event staff or the team''s manager can change its accounts' using errcode='42501'; end if;
@@ -278,7 +325,9 @@ begin
   perform audit_write(p_event,'add','team_accounts',result::text,jsonb_build_object('team',p_team));
  else
   -- A new address signs the old one out until the new one claims the account.
-  update team_accounts set name=nm,email=addr,user_id=case when email=addr then user_id end where id=old.id;
+  -- A new name or address is matched by name again, whatever was done by hand before.
+  update team_accounts set name=nm,email=addr,user_id=case when email=addr then user_id end,
+   no_auto_match=no_auto_match and name=nm and email=addr where id=old.id;
   -- Staff correcting the head student's address move their team_manager access with it.
   if old.email<>addr and holds_team_manager(p_event,p_team,old.email) then
    perform drop_team_manager(p_event,p_team,old.email);
@@ -288,7 +337,7 @@ begin
   result:=old.id;
  end if;
  begin
-  perform pass_sync(p_event,p_team);
+  perform pass_sync_accounts(p_event,p_team);
  exception when others then
   raise warning 'passes not brought in line for team %: %',p_team,sqlerrm;
  end;
@@ -305,6 +354,7 @@ begin
   raise exception 'only event staff or the team''s manager can change its accounts' using errcode='42501';
  end if;
  perform 1 from events where id=a.event_id for update;
+ perform pass_sync_lock(a.team_id);
  select * into a from team_accounts where id=p_account for update;
  if a.id is null then raise exception 'only event staff or the team''s manager can change its accounts' using errcode='42501'; end if;
  staff:=team_accounts_staff(a.event_id);
@@ -387,9 +437,14 @@ begin
  if p_dry is distinct from false then return result; end if;
  problems:=jsonb_array_length(result->'errors');
  if problems>0 then raise exception 'the sheet has % row(s) with problems; nothing was imported',problems using errcode='22023',detail=(result->'errors')::text; end if;
+ -- The sheet's teams' sync locks, in ascending team id, before any account row is written.
+ for item in select distinct team_id from jsonb_to_recordset(v) r(team_id uuid) where team_id is not null order by team_id loop
+  perform pass_sync_lock(item.team_id);
+ end loop;
+ -- A new name is matched by name again, whatever was done by hand before.
  insert into team_accounts(event_id,team_id,email,name)
   select p_event,team_id,addr,name from jsonb_to_recordset(v) r(team_id uuid,addr text,name text,role text,outcome text) where role<>'coordinator' and outcome<>'unchanged'
-  on conflict(event_id,team_id,email) do update set name=excluded.name where team_accounts.name<>excluded.name;
+  on conflict(event_id,team_id,email) do update set name=excluded.name,no_auto_match=false where team_accounts.name<>excluded.name;
  delete from event_roles r using jsonb_to_recordset(v) x(team_id uuid,addr text,demote boolean)
   where x.demote and r.event_id=p_event and r.role='team_manager' and r.team_id=x.team_id
   and x.addr in (lower(btrim(r.email)),(select lower(btrim(u.email)) from auth.users u where u.id=r.user_id));
@@ -401,7 +456,7 @@ begin
  for item in select distinct team_id from jsonb_to_recordset(v) r(team_id uuid,outcome text) where outcome in ('added','changed') loop
   perform audit_write(p_event,'import','team_accounts',item.team_id::text,jsonb_build_object('team',item.team_id));
   begin
-   perform pass_sync(p_event,item.team_id);
+   perform pass_sync_accounts(p_event,item.team_id);
   exception when others then
    raise warning 'passes not brought in line for team %: %',item.team_id,sqlerrm;
   end;
@@ -410,7 +465,8 @@ begin
 end $$;
 
 -- ---------------------------------------------------------------------------------------------------------------
-revoke execute on function match_team_accounts(uuid,uuid),pass_sync(uuid,uuid),pass_issue_link(passes),pass_link(uuid),owns_pass(passes),my_pass_link(uuid),my_pass(uuid),
+revoke execute on function pass_sync_lock(uuid),team_has_member_list(uuid,uuid),pass_sync_tail(uuid,uuid),pass_sync_accounts(uuid,uuid),
+ match_team_accounts(uuid,uuid),pass_sync(uuid,uuid),pass_issue_link(passes),pass_link(uuid),owns_pass(passes),my_pass_link(uuid),my_pass(uuid),
  set_team_account_pass(uuid,uuid),team_passes(uuid,uuid),claim_event_invitations(),list_team_accounts(uuid,uuid),save_team_account(uuid,uuid,uuid,text,text),
  remove_team_account(uuid),import_team_accounts(uuid,jsonb,boolean) from public,anon,authenticated;
 grant execute on function pass_link(uuid),my_pass_link(uuid),my_pass(uuid),set_team_account_pass(uuid,uuid),team_passes(uuid,uuid),list_team_accounts(uuid,uuid),

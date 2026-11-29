@@ -182,6 +182,8 @@ it('my_pass states', async () => {
   for (const secret of ['secret', 'holder', 'presenter', 'claimHash']) expect(ready.passes[0]).not.toHaveProperty(secret);
   expect(await myPass('member1b')).toEqual({ state: 'unmatched', passes: [] });
   expect(await myPass('member2')).toEqual({ state: 'no-list', passes: [] });
+  await setMembers([], w.team2);
+  expect(await myPass('member2')).toEqual({ state: 'no-list', passes: [] });
   expect(await myPass('outsider')).toEqual({ state: 'none', passes: [] });
   // Once the pass is on a phone, the card says so.
   await call(null, 'claim_pass($1,$2)', [asha.id, await call<string>('member1', 'my_pass_link($1)', [asha.id])]);
@@ -255,12 +257,69 @@ it('checks who may change accounts before locking the event', async () => {
 it('an import of 400 rows onto teams with member lists matches them all in one call', async () => {
   for (let n = 3; n <= 50; n++) await w.db.query('insert into teams(event_id,number,name) values($1,$2,$3)', [w.eventId, String(n), `Team ${n}`]);
   const teams = (await w.db.query<{ id: string; number: string }>('select id,number from teams where event_id=$1', [w.eventId])).rows;
-  // Portraits of a realistic size that do not compress: about 25 MB of member data across the event.
-  for (const t of teams) await setMembers(Array.from({ length: 8 }, (_, s) => ({ ...member(`s${s}`, `Student ${t.number}-${s + 1}`), photoBase64: randomBytes(45_000).toString('base64') })), t.id);
+  // Portraits of about 1 MB that do not compress: about 400 MB of member data across the event. The import must not read it.
+  const pics = Array.from({ length: 8 }, () => randomBytes(750_000).toString('base64'));
+  for (const t of teams) await setMembers(Array.from({ length: 8 }, (_, s) => ({ ...member(`s${s}`, `Student ${t.number}-${s + 1}`), photoBase64: pics[s] + t.number })), t.id);
   const rows = teams.flatMap((t) => Array.from({ length: 8 }, (_, s) => ({ row: 0, team: t.number, name: `Student ${t.number}-${s + 1}`, email: `s${t.number}-${s}@x.test`, role: s === 0 ? 'manager' : '' })));
   const started = Date.now();
   expect(await call('organiser', 'import_team_accounts($1,$2::jsonb,false)', [w.eventId, JSON.stringify(rows)])).toMatchObject({ added: 400, errors: [] });
   const took = Date.now() - started;
+  if (process.env.SHOW_TIMING) console.log(`400-row import with 1 MB portraits: ${took} ms`);
   expect(took).toBeLessThan(8000);
   expect((await w.db.query<any>('select count(pass_id)::int n from team_accounts where event_id=$1', [w.eventId])).rows[0].n).toBe(400);
+});
+
+it('a hand unmatch stays unmatched, a hand match stays matched, and a new name is matched again', async () => {
+  const asha = await save('mgr1', 'Asha Rao', EMAIL.member1), dev = await save('mgr1', 'Devansh', EMAIL.member1b);
+  const ashaPass = await passOf('Asha Rao'), devPass = await passOf('Dev Shah');
+  expect(await heldBy(asha)).toBe(ashaPass.id);
+  // The name is unique on the team, yet the manager says this account is not that member.
+  await match('mgr1', asha, null);
+  // A differently named account matched by hand.
+  await match('mgr1', dev, devPass.id);
+  const settle = async () => {
+    await teamPasses();
+    await setMembers([member('m1', 'Asha Rao'), member('m2', 'Dev Shah', 'Team Principal'), member('m3', 'Ravi Kumar')]);
+    await save('mgr1', 'Ravi Kumar', 'ravi@x.test');
+  };
+  await settle();
+  expect(await heldBy(asha)).toBeNull();
+  expect(await heldBy(dev)).toBe(devPass.id);
+  // Correcting the account's name hands it back to matching by name.
+  await save('mgr1', 'Asha  Rao', EMAIL.member1, w.team1, asha);
+  expect(await heldBy(asha)).toBe(ashaPass.id);
+  // So does a changed name from an import.
+  await match('organiser', asha, null);
+  await teamPasses();
+  expect(await heldBy(asha)).toBeNull();
+  await call('organiser', 'import_team_accounts($1,$2::jsonb,false)', [w.eventId, JSON.stringify([{ row: 1, team: '1', name: 'asha rao', email: EMAIL.member1, role: '' }])]);
+  expect(await heldBy(asha)).toBe(ashaPass.id);
+});
+
+it('a student whose account holds its pass reads it without a lock or a write', async () => {
+  await save('mgr1', 'Asha Rao', EMAIL.member1);
+  await signIn('member1');
+  await w.db.exec(`create function pass_test_no_write() returns trigger language plpgsql as $$ begin raise exception 'written for the test'; end $$;
+    create trigger pass_test_no_write_passes before insert or update or delete on passes for each statement execute function pass_test_no_write();
+    create trigger pass_test_no_write_accounts before insert or update or delete on team_accounts for each statement execute function pass_test_no_write();`);
+  try {
+    const got = (await as(w.db, 'member1', (q) => q(`select s.r, (select count(*)::int from pg_locks where locktype='advisory' and pid=pg_backend_pid()) n
+      from (select my_pass($1) r offset 0) s`, [w.eventId]))).rows[0];
+    expect(got.r.state).toBe('ready');
+    expect(got.n).toBe(0);
+  } finally {
+    await w.db.exec('drop trigger pass_test_no_write_passes on passes; drop trigger pass_test_no_write_accounts on team_accounts; drop function pass_test_no_write();');
+  }
+  // An unmatched account on a team with a list does sync, and takes the team's lock to do it.
+  await save('mgr1', 'Nobody Listed', EMAIL.member1b);
+  await signIn('member1b');
+  const other = (await as(w.db, 'member1b', (q) => q(`select s.r, (select count(*)::int from pg_locks where locktype='advisory' and pid=pg_backend_pid()) n
+    from (select my_pass($1) r offset 0) s`, [w.eventId]))).rows[0];
+  expect(other.r.state).toBe('unmatched');
+  expect(other.n).toBe(1);
+});
+
+it('one lock key, written once', async () => {
+  const fns = (await w.db.query<any>("select proname from pg_proc where pronamespace='public'::regnamespace and prosrc like '%stem_racing_pass_sync%'")).rows.map((r: any) => r.proname);
+  expect(fns).toEqual(['pass_sync_lock']);
 });
