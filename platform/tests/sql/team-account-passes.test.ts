@@ -323,3 +323,57 @@ it('one lock key, written once', async () => {
   const fns = (await w.db.query<any>("select proname from pg_proc where pronamespace='public'::regnamespace and prosrc like '%stem_racing_pass_sync%'")).rows.map((r: any) => r.proname);
   expect(fns).toEqual(['pass_sync_lock']);
 });
+
+// Review fixes to 0063.
+it('a matched team manager keeps their manager pass while their student pass is orphaned, and gives it up when it is live again', async () => {
+  const own = await save('organiser', 'Dev Shah', EMAIL.mgr1);
+  await signIn('mgr1');
+  const dev = await passOf('Dev Shah');
+  expect((await teamPasses()).passes.filter((p: any) => p.kind === 'manager')).toEqual([]);
+  // The member is removed: the pass is kept for a week and still held, but it is not live, so the manager pass comes back.
+  await setMembers([member('m1', 'Asha Rao')]);
+  expect(await heldBy(own)).toBe(dev.id);
+  const back = (await teamPasses()).passes.filter((p: any) => p.kind === 'manager');
+  expect(back).toEqual([expect.objectContaining({ mine: true })]);
+  expect((await myPass('mgr1')).passes.map((p: any) => p.kind)).toEqual(['manager']);
+  // Its door checks follow when the member comes back and the student pass is live again.
+  await call('mgr1', 'set_manager_pass_name($1,$2)', [back[0].id, 'Dev Shah']);
+  const secret = await call<string>('mgr1', 'present_pass($1)', [back[0].id]);
+  const checkId = randomUUID();
+  expect((await call('organiser', 'check_pass($1,$2,$3,$4,$5)', [w.eventId, code(secret, back[0].id), 'Main gate', checkId, 'phone-a'])).result).toBe('genuine');
+  await setMembers([member('m1', 'Asha Rao'), member('m7', 'Dev Shah', 'Team Principal', 'retaken')]);
+  expect((await teamPasses()).passes.filter((p: any) => p.kind === 'manager')).toEqual([]);
+  expect((await w.db.query<any>('select pass_id from pass_checks where id=$1', [checkId])).rows[0].pass_id).toBe(dev.id);
+});
+
+it('an orphaned pass an account holds is re-linked by name only, never by portrait alone', async () => {
+  const asha = await save('mgr1', 'Asha Rao', EMAIL.member1);
+  const held = await passOf('Asha Rao');
+  expect(await heldBy(asha)).toBe(held.id);
+  // A different person with Asha's portrait: not Asha's pass.
+  await setMembers([member('m2', 'Dev Shah', 'Team Principal'), member('m8', 'Someone Else', 'Design Engineer', 'm1')]);
+  const other = await passOf('Someone Else');
+  expect(other.id).not.toBe(held.id);
+  expect(await heldBy(asha)).toBe(held.id);
+  // The same name is the same person, whatever the portrait.
+  await setMembers([member('m2', 'Dev Shah', 'Team Principal'), member('m8', 'Someone Else', 'Design Engineer', 'm1'), member('m9', 'asha rao', 'Design Engineer', 'retaken')]);
+  expect((await passOf('asha rao')).id).toBe(held.id);
+  // A pass no account holds still follows its portrait.
+  const devPass = await passOf('Dev Shah');
+  await setMembers([member('m8', 'Someone Else', 'Design Engineer', 'm1'), member('m9', 'asha rao', 'Design Engineer', 'retaken'), member('m10', 'Devendra Shah', 'Team Principal', 'm2')]);
+  expect((await passOf('Devendra Shah')).id).toBe(devPass.id);
+});
+
+it('takes the event before any pass row or team lock, and works out the teams before locking the events', async () => {
+  const src = async (fn: string) => (await w.db.query<any>('select prosrc from pg_proc where proname=$1 order by oid desc limit 1', [fn])).rows[0].prosrc as string;
+  const claim = await src('claim_event_invitations');
+  expect(claim.indexOf('into evs,tms')).toBeGreaterThan(0);
+  expect(claim.indexOf('into evs,tms')).toBeLessThan(claim.indexOf('for key share'));
+  expect(claim.indexOf('for key share')).toBeLessThan(claim.indexOf('pass_sync_lock'));
+  for (const fn of ['pass_link', 'my_pass_link', 'claim_pass']) {
+    const s = await src(fn);
+    const row = Math.min(...['for update', 'pass_guard('].map((k) => s.indexOf(k)).filter((i) => i >= 0));
+    expect(s.indexOf('for key share'), fn).toBeGreaterThan(0);
+    expect(s.indexOf('for key share'), fn).toBeLessThan(row);
+  }
+});

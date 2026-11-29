@@ -45,14 +45,16 @@ $$;
 create function pass_sync_tail(p_event uuid,p_team uuid) returns void language plpgsql security definer set search_path = public, pg_temp as $$
 begin
  perform match_team_accounts(p_event,p_team);
- -- A team manager signed in to an account matched to a student pass carries that pass alone. Their door checks move to it first.
+ -- A team manager signed in to an account matched to a live student pass carries that pass alone. Their door checks move
+ -- to it first. While the student pass is orphaned (its member gone, perhaps being corrected) they keep, or get back, the manager pass.
  update pass_checks c set pass_id=a.pass_id from passes p join team_accounts a on a.event_id=p.event_id and a.team_id=p.team_id and a.user_id=p.user_id
-  where c.pass_id=p.id and p.event_id=p_event and p.team_id=p_team and p.kind='manager' and a.pass_id is not null;
- delete from passes p using team_accounts a where p.event_id=p_event and p.team_id=p_team and p.kind='manager'
-  and a.event_id=p_event and a.team_id=p_team and a.user_id=p.user_id and a.pass_id is not null;
+  join passes s on s.id=a.pass_id and s.orphaned_at is null
+  where c.pass_id=p.id and p.event_id=p_event and p.team_id=p_team and p.kind='manager';
+ delete from passes p using team_accounts a join passes s on s.id=a.pass_id and s.orphaned_at is null where p.event_id=p_event and p.team_id=p_team and p.kind='manager'
+  and a.event_id=p_event and a.team_id=p_team and a.user_id=p.user_id;
  insert into passes(event_id,team_id,kind,user_id) select distinct p_event,p_team,'manager',r.user_id from event_roles r
   where r.event_id=p_event and r.team_id=p_team and r.role='team_manager'
-   and not exists(select 1 from team_accounts a where a.event_id=p_event and a.team_id=p_team and a.user_id=r.user_id and a.pass_id is not null)
+   and not exists(select 1 from team_accounts a join passes s on s.id=a.pass_id and s.orphaned_at is null where a.event_id=p_event and a.team_id=p_team and a.user_id=r.user_id)
   on conflict(event_id,team_id,user_id) where kind='manager' do nothing;
  delete from passes where event_id=p_event and team_id=p_team and kind='manager'
   and user_id not in (select r.user_id from event_roles r where r.event_id=p_event and r.team_id=p_team and r.role='team_manager');
@@ -72,9 +74,11 @@ begin
    update passes set name_key=nk,source_hash=h,orphaned_at=null where event_id=p_event and team_id=p_team and kind='student' and member_id=m->>'id'
     and (name_key<>nk or source_hash is distinct from h or orphaned_at is not null);
   else
-   -- Correcting a member removes and re-adds them under a new id. The same portrait or the same name is the same person.
-   select id into hit from passes where event_id=p_event and team_id=p_team and kind='student' and not (member_id=any(live))
-    and ((source_hash=h and coalesce(m->>'photoBase64','')<>'') or (name_key=nk and nk<>'')) order by (source_hash=h) desc,created_at limit 1;
+   -- Correcting a member removes and re-adds them under a new id. The same portrait or the same name is the same person,
+   -- except that a pass an account holds follows only its name: that account is a person, and a portrait alone could hand it someone else's pass.
+   select id into hit from passes x where event_id=p_event and team_id=p_team and kind='student' and not (member_id=any(live))
+    and ((source_hash=h and coalesce(m->>'photoBase64','')<>'' and not exists(select 1 from team_accounts a where a.pass_id=x.id)) or (name_key=nk and nk<>''))
+    order by (source_hash=h) desc,created_at limit 1;
    if hit is not null then update passes set member_id=m->>'id',name_key=nk,source_hash=h,orphaned_at=null where id=hit;
    else insert into passes(event_id,team_id,kind,member_id,name_key,source_hash) values(p_event,p_team,'student',m->>'id',nk,h); end if;
   end if;
@@ -108,9 +112,12 @@ begin
  return token;
 end $$;
 -- A fresh single-use link (0061). Any earlier link stops working, and so does the phone that held the pass.
+-- The pass's event is taken (key share) before the pass row, as the file's lock order says, so the link's audit row cannot
+-- wait on the event while a member-list save holds the event and waits on this pass.
 create or replace function pass_link(p_pass uuid) returns text language plpgsql security definer set search_path = public, pg_temp as $$
 declare p passes;
 begin
+ perform 1 from events where id=(select event_id from passes where id=p_pass) for key share;
  p:=pass_guard(p_pass);
  if p.kind='manager' and p.user_id is distinct from auth.uid() and not pass_staff(p.event_id) then raise exception 'a manager sends their own pass to their own phone' using errcode='42501'; end if;
  return pass_issue_link(p);
@@ -122,14 +129,28 @@ create function owns_pass(p passes) returns boolean language sql stable security
    else exists(select 1 from team_accounts a where a.pass_id=p.id and a.event_id=p.event_id and a.team_id=p.team_id and a.user_id=auth.uid()) end
 $$;
 -- A signed-in student, or team manager, puts their own pass on their phone. An unknown pass reads the same as someone else's.
+-- The event before the pass row, as in pass_link.
 create function my_pass_link(p_pass uuid) returns text language plpgsql security definer set search_path = public, pg_temp as $$
 declare p passes;
 begin
  select * into p from passes where id=p_pass;
  if not coalesce(owns_pass(p),false) then raise exception 'this is not your pass' using errcode='42501'; end if;
+ perform 1 from events where id=p.event_id for key share;
  select * into p from passes where id=p_pass for update;
  if not coalesce(owns_pass(p),false) then raise exception 'this is not your pass' using errcode='42501'; end if;
  return pass_issue_link(p);
+end $$;
+
+-- Opened from the link, with no account (0059). The event before the pass row, as in pass_link: the card's pulse key may
+-- be written for the event.
+create or replace function claim_pass(p_pass uuid,p_token text) returns jsonb language plpgsql security definer set search_path = public, pg_temp as $$
+declare p passes;
+begin
+ perform 1 from events where id=(select event_id from passes where id=p_pass) for key share;
+ select * into p from passes where id=p_pass and claim_hash is not null and claim_hash=sha256(convert_to(coalesce(p_token,''),'utf8')) for update;
+ if p.id is null or not event_active(p.event_id) or pass_holder(p) is null then raise exception 'pass link not valid' using errcode='42501'; end if;
+ update passes set holder_secret=pass_random(),claim_hash=null,claimed_at=clock_timestamp() where id=p.id returning * into p;
+ return jsonb_build_object('secret',encode(p.holder_secret,'hex'),'card',pass_card_data(p));
 end $$;
 
 -- The caller's passes at the event, and why there are none.
@@ -144,7 +165,7 @@ begin
    and team_has_member_list(p_event,a.team_id)
   union select r.team_id from event_roles r where r.event_id=p_event and r.user_id=auth.uid() and r.role='team_manager' and r.team_id is not null
    and exists(select 1 from passes x where x.event_id=p_event and x.team_id=r.team_id and x.kind='manager' and x.user_id=auth.uid())
-    = exists(select 1 from team_accounts a where a.event_id=p_event and a.team_id=r.team_id and a.user_id=auth.uid() and a.pass_id is not null)
+    = exists(select 1 from team_accounts a join passes s on s.id=a.pass_id and s.orphaned_at is null where a.event_id=p_event and a.team_id=r.team_id and a.user_id=auth.uid())
   order by 1 loop
   begin
    perform pass_sync_accounts(p_event,t);
@@ -217,18 +238,18 @@ end $$;
 -- Accounts (0062), now bringing passes in line. A pass problem never fails a sign-in, a save or an import: the team's
 -- passes are brought in line the next time anything syncs them.
 
--- Claiming on sign-in. Every lock is taken first, in the file's order: the events of this address's invitations and
--- unclaimed accounts, then those accounts' teams. Only the accounts of teams locked here are claimed, so an account
--- added meanwhile waits for the next sign-in rather than being claimed out of order.
+-- Claiming on sign-in. The unclaimed accounts' teams are worked out first, then every lock is taken in the file's order:
+-- the events of this address's invitations and of those accounts, then the accounts' teams. Only the accounts of teams
+-- worked out here are claimed, so an account added meanwhile waits for the next sign-in rather than being claimed out of
+-- order (or on an event this call never locked).
 create or replace function claim_event_invitations() returns int language plpgsql security definer set search_path = public, pg_temp as $$
 declare n int:=0; inv record; me text; accounts int; evs uuid[]; tms uuid[]; i int;
 begin
  select lower(btrim(email)) into me from auth.users where id=auth.uid() and email_confirmed_at is not null;
  if me is null or me='' then return 0; end if;
- perform 1 from events where id in (select event_id from invitations where email=me union select event_id from team_accounts where email=me and user_id is null)
-  order by id for key share;
  select coalesce(array_agg(event_id order by team_id),'{}'),coalesce(array_agg(team_id order by team_id),'{}') into evs,tms
   from (select distinct event_id,team_id from team_accounts where email=me and user_id is null and event_active(event_id)) x;
+ perform 1 from events where id in (select event_id from invitations where email=me union select unnest(evs)) order by id for key share;
  for i in 1..coalesce(array_length(tms,1),0) loop perform pass_sync_lock(tms[i]); end loop;
  for inv in select * from invitations where email=me and event_active(event_id) for update loop
   insert into event_roles(event_id,user_id,role,panel,team_id,email,display_name,coordinator)
@@ -466,8 +487,10 @@ end $$;
 
 -- ---------------------------------------------------------------------------------------------------------------
 revoke execute on function pass_sync_lock(uuid),team_has_member_list(uuid,uuid),pass_sync_tail(uuid,uuid),pass_sync_accounts(uuid,uuid),
- match_team_accounts(uuid,uuid),pass_sync(uuid,uuid),pass_issue_link(passes),pass_link(uuid),owns_pass(passes),my_pass_link(uuid),my_pass(uuid),
+ match_team_accounts(uuid,uuid),pass_sync(uuid,uuid),pass_issue_link(passes),pass_link(uuid),owns_pass(passes),my_pass_link(uuid),my_pass(uuid),claim_pass(uuid,text),
  set_team_account_pass(uuid,uuid),team_passes(uuid,uuid),claim_event_invitations(),list_team_accounts(uuid,uuid),save_team_account(uuid,uuid,uuid,text,text),
  remove_team_account(uuid),import_team_accounts(uuid,jsonb,boolean) from public,anon,authenticated;
 grant execute on function pass_link(uuid),my_pass_link(uuid),my_pass(uuid),set_team_account_pass(uuid,uuid),team_passes(uuid,uuid),list_team_accounts(uuid,uuid),
  save_team_account(uuid,uuid,uuid,text,text),remove_team_account(uuid),import_team_accounts(uuid,jsonb,boolean) to authenticated;
+-- The student's phone has no account (0059).
+grant execute on function claim_pass(uuid,text) to anon,authenticated;
