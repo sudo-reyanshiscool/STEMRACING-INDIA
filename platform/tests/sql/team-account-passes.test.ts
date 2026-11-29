@@ -1,0 +1,266 @@
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import { as, EMAIL, ids, makeDb, seedWorld, type Who, type World } from './harness';
+
+// Migration 0063: a student's account holds their own Paddock Pass, and a matched team manager has only that one.
+
+let w: World;
+beforeAll(async () => { w = await seedWorld(await makeDb()); });
+beforeEach(async () => { w = await seedWorld(w.db); });
+afterAll(async () => w.db.close());
+
+const DENIED = { code: '42501' };
+const BAD = { code: '22023' };
+const photo = (seed: string) => Buffer.from(`portrait-${seed}`).toString('base64');
+const member = (id: string, name: string, role = 'Design Engineer', pic = id) => ({ id, name, role, fileName: `${id}.jpg`, photoMime: 'image/jpeg', photoBase64: photo(pic) });
+const setMembers = (list: unknown[], team = w.team1, event = w.eventId) => w.db.query(
+  'insert into team_media_details(event_id,team_id,members) values($1,$2,$3::jsonb) on conflict(event_id,team_id) do update set members=excluded.members', [event, team, JSON.stringify(list)]);
+const call = async <T = any>(who: Who | null, sql: string, params: unknown[] = []): Promise<T> => (await as(w.db, who, (q) => q(`select ${sql} r`, params))).rows[0].r;
+const teamPasses = (who: Who = 'mgr1', team = w.team1) => call(who, 'team_passes($1,$2)', [w.eventId, team]);
+const passOf = async (name: string, who: Who = 'mgr1', team = w.team1) => (await teamPasses(who, team)).passes.find((p: any) => p.name === name);
+const save = (who: Who, name: string, email: string, team = w.team1, account: string | null = null) =>
+  call<string>(who, 'save_team_account($1,$2,$3,$4,$5)', [w.eventId, team, account, name, email]);
+const signIn = (who: Who) => call(who, 'claim_invitations()');
+const heldBy = async (account: string) => (await w.db.query<any>('select pass_id from team_accounts where id=$1', [account])).rows[0].pass_id;
+const match = (who: Who, account: string, pass: string | null) => call(who, 'set_team_account_pass($1,$2)', [account, pass]);
+const myPass = (who: Who) => call(who, 'my_pass($1)', [w.eventId]);
+const stepNow = () => Math.floor(Date.now() / 30000);
+const mac = (secret: string, pass: string, step: number) => createHmac('sha256', Buffer.from(secret, 'hex')).update(`SRI1|${pass}|${step}`).digest('hex').slice(0, 16).toUpperCase();
+const code = (secret: string, pass: string, step = stepNow()) => `SRI1.${pass.replace(/-/g, '').toUpperCase()}.${step}.${mac(secret, pass, step)}`;
+beforeEach(async () => { await setMembers([member('m1', 'Asha Rao'), member('m2', 'Dev Shah', 'Team Principal')]); });
+
+it('an account is matched to the pass with the same name, ignoring case and spacing', async () => {
+  const asha = await save('mgr1', 'asha   RAO', EMAIL.member1);
+  const pass = await passOf('Asha Rao');
+  expect(await heldBy(asha)).toBe(pass.id);
+  // Each side shows the other.
+  expect(pass.accountId).toBe(asha);
+  expect((await call<any[]>('mgr1', 'list_team_accounts($1,$2)', [w.eventId, w.team1])).find((a) => a.accountId === asha).passId).toBe(pass.id);
+  // An account made before the member list is matched when the list is saved.
+  const dev = await save('mgr2', 'Dev  Shah', EMAIL.member1b, w.team2);
+  expect(await heldBy(dev)).toBeNull();
+  await setMembers([member('t2', 'dev shah')], w.team2);
+  expect(await heldBy(dev)).toBe((await passOf('dev shah', 'mgr2', w.team2)).id);
+});
+
+it('two students with the same name are left alone', async () => {
+  await setMembers([member('m1', 'Asha K'), member('m3', 'Asha K', 'Engineer', 'other'), member('m2', 'Dev Shah')]);
+  const a = await save('mgr1', 'Asha K', 'asha1@x.test'), b = await save('mgr1', 'Asha K', 'asha2@x.test');
+  await teamPasses();
+  expect([await heldBy(a), await heldBy(b)]).toEqual([null, null]);
+  // Two accounts and only one member of that name: still neither.
+  await setMembers([member('m1', 'Asha K'), member('m2', 'Dev Shah')]);
+  await teamPasses();
+  expect([await heldBy(a), await heldBy(b)]).toEqual([null, null]);
+});
+
+it('a hand match', async () => {
+  await setMembers([member('m1', 'Asha K'), member('m2', 'Dev Shah')]);
+  const a = await save('mgr1', 'Asha K', 'asha1@x.test'), b = await save('mgr1', 'Asha K', 'asha2@x.test');
+  const pass = await passOf('Asha K');
+  await match('mgr1', a, pass.id);
+  expect(await heldBy(a)).toBe(pass.id);
+  expect(await heldBy(b)).toBeNull();
+  // Taken back by hand.
+  await match('organiser', a, null);
+  expect(await heldBy(a)).toBeNull();
+  // A team manager may match their own account too.
+  const own = await save('organiser', 'Meera Nair', EMAIL.mgr1);
+  await match('mgr1', own, (await passOf('Dev Shah')).id);
+  expect(await heldBy(own)).toBe((await passOf('Dev Shah')).id);
+});
+
+it('a hand match to another team\'s pass is refused', async () => {
+  await setMembers([member('t2', 'Ravi Kumar')], w.team2);
+  const other = await passOf('Ravi Kumar', 'mgr2', w.team2);
+  const a = await save('mgr1', 'Ravi Kumar', EMAIL.member1);
+  await expect(match('mgr1', a, other.id)).rejects.toMatchObject(BAD);
+  await expect(match('organiser', a, other.id)).rejects.toMatchObject(BAD);
+  // Not a student pass: a team manager's own.
+  const mgrPass = (await teamPasses()).passes.find((p: any) => p.kind === 'manager');
+  await expect(match('organiser', a, mgrPass.id)).rejects.toMatchObject(BAD);
+  await expect(match('organiser', a, randomUUID())).rejects.toMatchObject(BAD);
+  expect(await heldBy(a)).toBeNull();
+});
+
+it('a pass someone else holds is refused', async () => {
+  const asha = await save('mgr1', 'Asha Rao', EMAIL.member1), other = await save('mgr1', 'A Rao', EMAIL.member1b);
+  const pass = await passOf('Asha Rao');
+  expect(await heldBy(asha)).toBe(pass.id);
+  await expect(match('mgr1', other, pass.id)).rejects.toMatchObject(BAD);
+  expect(await heldBy(other)).toBeNull();
+});
+
+it('a member cannot match', async () => {
+  const asha = await save('mgr1', 'A Rao', EMAIL.member1);
+  await signIn('member1');
+  const pass = await passOf('Asha Rao');
+  await expect(match('member1', asha, pass.id)).rejects.toMatchObject(DENIED);
+  await expect(match('mgr2', asha, pass.id)).rejects.toMatchObject(DENIED);
+  await expect(match('outsider', randomUUID(), pass.id)).rejects.toMatchObject(DENIED);
+  expect(await heldBy(asha)).toBeNull();
+});
+
+it('the match survives a correction made as two saves', async () => {
+  const asha = await save('mgr1', 'Asha Rao', EMAIL.member1);
+  const pass = await passOf('Asha Rao');
+  expect(pass.status).toBe('new');
+  await setMembers([member('m2', 'Dev Shah', 'Team Principal')]);
+  // Not on a phone, no link out: before accounts this pass went at once. An account holds it now.
+  expect(await heldBy(asha)).toBe(pass.id);
+  await setMembers([member('m2', 'Dev Shah', 'Team Principal'), member('m9', 'Asha Rao', 'Design Engineer', 'retaken')]);
+  expect(await heldBy(asha)).toBe(pass.id);
+  expect((await w.db.query<any>('select pass_holder(p) h from passes p where id=$1', [pass.id])).rows[0].h).toEqual({ name: 'Asha Rao', role: 'Design Engineer' });
+});
+
+it('a matched team manager has one pass', async () => {
+  const own = await save('organiser', 'Dev Shah', EMAIL.mgr1);
+  await signIn('mgr1');
+  const passes = (await teamPasses()).passes;
+  expect(passes.filter((p: any) => p.kind === 'manager')).toEqual([]);
+  const dev = passes.find((p: any) => p.name === 'Dev Shah');
+  expect(dev).toMatchObject({ kind: 'student', mine: true, accountId: own });
+  expect(passes.find((p: any) => p.name === 'Asha Rao').mine).toBe(false);
+  expect(await myPass('mgr1')).toMatchObject({ state: 'ready', passes: [{ passId: dev.id, kind: 'student', name: 'Dev Shah' }] });
+});
+
+it('a team manager\'s door checks survive the swap', async () => {
+  const mgrPass = (await teamPasses()).passes.find((p: any) => p.kind === 'manager');
+  await call('mgr1', 'set_manager_pass_name($1,$2)', [mgrPass.id, 'Dev Shah']);
+  const secret = await call<string>('mgr1', 'present_pass($1)', [mgrPass.id]);
+  const checkId = randomUUID();
+  expect((await call('organiser', 'check_pass($1,$2,$3,$4,$5)', [w.eventId, code(secret, mgrPass.id), 'Main gate', checkId, 'phone-a'])).result).toBe('genuine');
+  await save('organiser', 'Dev Shah', EMAIL.mgr1);
+  // Matched, but not yet signed in as that account: the manager pass stays until they are.
+  expect((await teamPasses()).passes.some((p: any) => p.id === mgrPass.id)).toBe(true);
+  await signIn('mgr1');
+  const dev = await passOf('Dev Shah');
+  expect((await w.db.query<any>('select count(*)::int n from passes where id=$1', [mgrPass.id])).rows[0].n).toBe(0);
+  expect((await w.db.query<any>('select pass_id from pass_checks where id=$1', [checkId])).rows[0].pass_id).toBe(dev.id);
+  expect((await call('organiser', 'pass_arrivals($1)', [w.eventId])).arrived).toEqual([
+    expect.objectContaining({ passId: dev.id, kind: 'student', name: 'Dev Shah', gate: 'Main gate' }),
+  ]);
+});
+
+it('a team manager who is never matched keeps their pass', async () => {
+  const own = await save('organiser', 'Meera Nair', EMAIL.mgr1);
+  await signIn('mgr1');
+  const mgrPass = (await teamPasses()).passes.find((p: any) => p.kind === 'manager');
+  expect(mgrPass).toMatchObject({ mine: true, accountId: null });
+  expect(await heldBy(own)).toBeNull();
+  expect((await myPass('mgr1')).passes.map((p: any) => [p.passId, p.kind])).toEqual([[mgrPass.id, 'manager']]);
+  // Matched by hand, then taken back: the manager pass comes back.
+  await match('mgr1', own, (await passOf('Dev Shah')).id);
+  expect((await teamPasses()).passes.filter((p: any) => p.kind === 'manager')).toEqual([]);
+  await match('mgr1', own, null);
+  expect((await teamPasses()).passes.filter((p: any) => p.kind === 'manager')).toHaveLength(1);
+});
+
+it('a matched team manager whose pass is cleared away gets a manager pass again', async () => {
+  const own = await save('organiser', 'Dev Shah', EMAIL.mgr1);
+  await signIn('mgr1');
+  const dev = await passOf('Dev Shah');
+  await setMembers([member('m1', 'Asha Rao')]);
+  // Kept for a week while the member may be being corrected, and still theirs.
+  expect(await heldBy(own)).toBe(dev.id);
+  await w.db.query('update passes set orphaned_at=orphaned_at-interval \'8 days\' where id=$1', [dev.id]);
+  const passes = (await teamPasses()).passes;
+  expect(await heldBy(own)).toBeNull();
+  expect(passes.filter((p: any) => p.kind === 'manager')).toEqual([expect.objectContaining({ mine: true })]);
+});
+
+it('my_pass states', async () => {
+  await save('mgr1', 'Asha Rao', EMAIL.member1);
+  await save('mgr1', 'Nobody Listed', EMAIL.member1b);
+  await save('mgr2', 'Ravi Kumar', EMAIL.member2, w.team2);
+  for (const who of ['member1', 'member1b', 'member2'] as Who[]) await signIn(who);
+  const asha = await passOf('Asha Rao');
+  const ready = await myPass('member1');
+  expect(ready.state).toBe('ready');
+  expect(ready.passes).toHaveLength(1);
+  expect(ready.passes[0]).toMatchObject({ passId: asha.id, kind: 'student', name: 'Asha Rao', role: 'Design Engineer', team: { number: '1' }, status: 'new', claimedAt: null });
+  for (const secret of ['secret', 'holder', 'presenter', 'claimHash']) expect(ready.passes[0]).not.toHaveProperty(secret);
+  expect(await myPass('member1b')).toEqual({ state: 'unmatched', passes: [] });
+  expect(await myPass('member2')).toEqual({ state: 'no-list', passes: [] });
+  expect(await myPass('outsider')).toEqual({ state: 'none', passes: [] });
+  // Once the pass is on a phone, the card says so.
+  await call(null, 'claim_pass($1,$2)', [asha.id, await call<string>('member1', 'my_pass_link($1)', [asha.id])]);
+  expect((await myPass('member1')).passes[0]).toMatchObject({ status: 'claimed', claimedAt: expect.any(String) });
+});
+
+it('a member makes a link for their own pass only', async () => {
+  await save('mgr1', 'Asha Rao', EMAIL.member1);
+  await save('mgr1', 'Dev Shah', EMAIL.member1b);
+  await signIn('member1');
+  const asha = await passOf('Asha Rao'), dev = await passOf('Dev Shah');
+  const token = await call<string>('member1', 'my_pass_link($1)', [asha.id]);
+  expect(token).toMatch(/^[0-9a-f]{64}$/);
+  expect((await call(null, 'claim_pass($1,$2)', [asha.id, token])).card).toMatchObject({ passId: asha.id, name: 'Asha Rao' });
+  let teammate: any, unknown: any;
+  try { await call('member1', 'my_pass_link($1)', [dev.id]); } catch (e) { teammate = e; }
+  try { await call('member1', 'my_pass_link($1)', [randomUUID()]); } catch (e) { unknown = e; }
+  expect(teammate).toMatchObject(DENIED);
+  expect(unknown).toMatchObject(DENIED);
+  expect(teammate.message).toBe(unknown.message);
+  // A team manager sends a student's pass with pass_link, not as their own; their own manager pass they may.
+  await expect(call('mgr1', 'my_pass_link($1)', [asha.id])).rejects.toMatchObject(DENIED);
+  const mgrPass = (await teamPasses()).passes.find((p: any) => p.kind === 'manager');
+  await expect(call('mgr1', 'my_pass_link($1)', [mgrPass.id])).rejects.toMatchObject(BAD);
+  await call('mgr1', 'set_manager_pass_name($1,$2)', [mgrPass.id, 'Meera Nair']);
+  expect(await call<string>('mgr1', 'my_pass_link($1)', [mgrPass.id])).toMatch(/^[0-9a-f]{64}$/);
+  await expect(call('organiser', 'my_pass_link($1)', [mgrPass.id])).rejects.toMatchObject(DENIED);
+});
+
+it('a removed account lets go of its pass', async () => {
+  const asha = await save('mgr1', 'Asha Rao', EMAIL.member1);
+  await signIn('member1');
+  expect((await myPass('member1')).state).toBe('ready');
+  await call('mgr1', 'remove_team_account($1)', [asha]);
+  expect(await myPass('member1')).toEqual({ state: 'none', passes: [] });
+  expect((await passOf('Asha Rao')).accountId).toBeNull();
+});
+
+it('a pass problem never fails a save, an import or a sign-in', async () => {
+  // Any matching fails while this trigger is in place.
+  await w.db.exec(`create function pass_test_refuse() returns trigger language plpgsql as $$ begin raise exception 'refused for the test'; end $$;
+    create trigger pass_test_refuse before update of pass_id on team_accounts for each row execute function pass_test_refuse();`);
+  try {
+    const asha = await save('mgr1', 'Asha Rao', EMAIL.member1);
+    expect(await heldBy(asha)).toBeNull();
+    expect(await call('organiser', 'import_team_accounts($1,$2::jsonb,false)', [w.eventId, JSON.stringify([{ row: 1, team: '1', name: 'Dev Shah', email: EMAIL.member1b, role: '' }])])).toMatchObject({ added: 1, errors: [] });
+    expect((await w.db.query<any>('select pass_id from team_accounts where event_id=$2 and email=$1', [EMAIL.member1b, w.eventId])).rows[0].pass_id).toBeNull();
+    expect(await signIn('member1')).toBeGreaterThan(0);
+    expect((await w.db.query<any>('select user_id from team_accounts where id=$1', [asha])).rows[0].user_id).toBe(ids.member1);
+  } finally {
+    await w.db.exec('drop trigger pass_test_refuse on team_accounts; drop function pass_test_refuse();');
+  }
+  // The next sync matches them.
+  await teamPasses();
+  expect(await heldBy((await w.db.query<any>('select id from team_accounts where event_id=$2 and email=$1', [EMAIL.member1, w.eventId])).rows[0].id)).toBe((await passOf('Asha Rao')).id);
+});
+
+it('an import matches the accounts it adds', async () => {
+  await call('organiser', 'import_team_accounts($1,$2::jsonb,false)', [w.eventId, JSON.stringify([{ row: 1, team: '1', name: 'Asha Rao', email: EMAIL.member1, role: '' }])]);
+  expect((await w.db.query<any>('select pass_id from team_accounts where event_id=$2 and email=$1', [EMAIL.member1, w.eventId])).rows[0].pass_id).toBe((await passOf('Asha Rao')).id);
+});
+
+it('checks who may change accounts before locking the event', async () => {
+  for (const fn of ['save_team_account', 'remove_team_account', 'import_team_accounts']) {
+    const src: string = (await w.db.query<any>('select prosrc from pg_proc where proname=$1', [fn])).rows[0].prosrc;
+    expect(src.indexOf('42501'), fn).toBeGreaterThan(0);
+    expect(src.indexOf('42501'), fn).toBeLessThan(src.indexOf('from events where id='));
+  }
+});
+
+it('an import of 400 rows onto teams with member lists matches them all in one call', async () => {
+  for (let n = 3; n <= 50; n++) await w.db.query('insert into teams(event_id,number,name) values($1,$2,$3)', [w.eventId, String(n), `Team ${n}`]);
+  const teams = (await w.db.query<{ id: string; number: string }>('select id,number from teams where event_id=$1', [w.eventId])).rows;
+  // Portraits of a realistic size that do not compress: about 25 MB of member data across the event.
+  for (const t of teams) await setMembers(Array.from({ length: 8 }, (_, s) => ({ ...member(`s${s}`, `Student ${t.number}-${s + 1}`), photoBase64: randomBytes(45_000).toString('base64') })), t.id);
+  const rows = teams.flatMap((t) => Array.from({ length: 8 }, (_, s) => ({ row: 0, team: t.number, name: `Student ${t.number}-${s + 1}`, email: `s${t.number}-${s}@x.test`, role: s === 0 ? 'manager' : '' })));
+  const started = Date.now();
+  expect(await call('organiser', 'import_team_accounts($1,$2::jsonb,false)', [w.eventId, JSON.stringify(rows)])).toMatchObject({ added: 400, errors: [] });
+  const took = Date.now() - started;
+  expect(took).toBeLessThan(8000);
+  expect((await w.db.query<any>('select count(pass_id)::int n from team_accounts where event_id=$1', [w.eventId])).rows[0].n).toBe(400);
+});

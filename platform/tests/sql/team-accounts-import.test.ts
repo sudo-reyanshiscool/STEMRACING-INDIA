@@ -164,7 +164,7 @@ it('a coordinator across two teams',async()=>{
  expect(await call('coord','manages_team($1,$2)',[w.eventId,w.team2])).toBe(true);
  expect((await db.query("select team_id,coordinator from event_roles where event_id=$1 and user_id=$2 order by team_id=$3 desc",[w.eventId,ids.coord,w.team1])).rows)
   .toEqual([{team_id:w.team1,coordinator:true},{team_id:w.team2,coordinator:true}]);
- expect((await list('mgr1',w.team1)).filter(a=>a.kind==='coordinator')).toEqual([{accountId:null,teamId:w.team1,kind:'coordinator',name:'Ms Coord',email:EMAIL.coord,signedIn:true}]);
+ expect((await list('mgr1',w.team1)).filter(a=>a.kind==='coordinator')).toEqual([{accountId:null,teamId:w.team1,kind:'coordinator',name:'Ms Coord',email:EMAIL.coord,signedIn:true,passId:null}]);
 });
 
 it('an address that has already signed in gets the role at once',async()=>{
