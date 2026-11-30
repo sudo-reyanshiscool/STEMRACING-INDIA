@@ -780,6 +780,10 @@ export function createApiFromClient(sb: SupabaseClient<any, any, any>, options: 
     async showScreenLink(eventId) { return ok(await guard(() => sb.rpc('show_screen_link', { p_event: eventId }))) as { key: string; n: number }; },
     async publishShowScreen(eventId, n, state) { ok(await guard(() => sb.rpc('publish_show_screen', { p_event: eventId, p_n: n, p_state: state }))); },
     async teamBrandingProfile(eventId,teamId){return ok(await guard(()=>sb.rpc('team_branding_profile',{p_event:eventId,p_team:teamId}))) as import('./team-branding').TeamBrandingProfile;},
+    async teamDriver(eventId,teamId){return (ok(await guard(()=>sb.rpc('team_driver',{p_event:eventId,p_team:teamId})))??null) as import('./team-drivers').TeamDriver|null;},
+    async setTeamDriver(eventId,teamId,memberId){return (ok(await guard(()=>sb.rpc('set_team_driver',{p_event:eventId,p_team:teamId,p_member:memberId})))??null) as import('./team-drivers').TeamDriver|null;},
+    async listEventDrivers(eventId){return ((ok(await guard(()=>sb.rpc('list_event_drivers',{p_event:eventId})))??[]) as import('./team-drivers').EventDriverRow[]).sort((a,b)=>a.number.localeCompare(b.number,'en',{numeric:true}));},
+    async downloadDriverPortrait(eventId,teamId){return ok(await guard(()=>sb.rpc('download_driver_portrait',{p_event:eventId,p_team:teamId}))) as import('./team-drivers').DriverPortrait;},
     async downloadTeamBrandAsset(eventId,teamId,key,version){return ok(await guard(()=>sb.rpc('download_team_brand_asset',{p_event:eventId,p_team:teamId,p_key:key,p_version:version}))) as import('./team-branding').BrandingAssetFile;},
     async getCompulsoryAssets(eventId, teamId) {
       const [raw,photos]=await Promise.all([

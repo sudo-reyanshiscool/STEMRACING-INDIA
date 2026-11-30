@@ -1,4 +1,5 @@
 import {assembleTeamBrandingProfile,type BrandingAssetFile} from './team-branding';
+import type {TeamDriver,EventDriverRow,DriverPortrait} from './team-drivers';
 import {validateEventLogos,type EventLogos,type NewEvent} from './event-branding';
 import {eventDisplayName,nextRegionalNumber,normaliseCity,normaliseSeason,SEASON_HINT,validateNamedEvent,MAX_BATCH_EVENTS,type NamedEventInput,type EventNameInput,type BatchRole,type BatchOutcome} from './event-naming';
 import {MemoryPasses} from './passes-memory';
@@ -400,6 +401,8 @@ export class MemoryApi implements Api {
         ],
       });
     });
+    // Most showcase teams have nominated a driver; a few have not, so the gaps show.
+    seed.teams.forEach((t, i) => { if (i % 5 !== 4) api.drivers.set(`${seed.event.id}:${t.id}`, { memberId: `mem-${(i % 4) + 1}-${t.id}`, name: '', at: new Date().toISOString() }); });
 
     return api;
   }
@@ -411,6 +414,8 @@ export class MemoryApi implements Api {
   private invites: InviteRow[] = [];
   private teams: TeamRow[] = [];
   private compulsoryAssets = new Map<string, Partial<TeamCompulsoryAssets>>();
+  /** `${eventId}:${teamId}` → the nominated member, with their name when nominated. */
+  private drivers = new Map<string, { memberId: string; name: string; at: string }>();
   private exemptions: {eventId:string;judgeId:string;teamId:string;reason:string}[]=[];
   private conflicts: { eventId: string; judgeId: string; teamId: string }[] = [];
   private cards: CardRow[] = [];
@@ -1943,6 +1948,31 @@ export class MemoryApi implements Api {
     else if(key.startsWith('portrait:')){const state=await this.getCompulsoryAssets(eventId,teamId);base64=state.memberPortraits?.find(m=>`portrait:${m.id}`===key)?.photoBase64??'';}
     else base64=(await this.downloadCompulsoryAsset(eventId,teamId,key as CompulsoryAssetKey)).base64??'';
     if(!base64)throw new ApiError('not-found','Branding asset unavailable');return {...asset,base64};
+  }
+  private driverEntry(eventId:string,teamId:string):TeamDriver|null{
+    const d=this.drivers.get(`${eventId}:${teamId}`);if(!d)return null;
+    const m=this.compulsoryAssets.get(`${eventId}:${teamId}`)?.memberPortraits?.find(x=>x.id===d.memberId);
+    return m?{memberId:d.memberId,name:m.name,role:m.role,hasPortrait:!!m.photoBase64,removed:false,nominatedAt:d.at}:{memberId:d.memberId,name:d.name||'Removed member',role:'',hasPortrait:false,removed:true,nominatedAt:d.at};
+  }
+  private driversStaff(eventId:string){if(!this.has(eventId,'organiser','chair','spectator'))throw new ApiError('forbidden','Only event staff can see every team\'s driver');}
+  async teamDriver(eventId:string,teamId:string){this.mediaAccess(eventId,teamId);return this.driverEntry(eventId,teamId);}
+  async setTeamDriver(eventId:string,teamId:string,memberId:string|null){
+    this.mediaAccess(eventId,teamId,true);const key=`${eventId}:${teamId}`;
+    if(memberId===null){this.drivers.delete(key);this.version++;return null;}
+    const m=this.compulsoryAssets.get(key)?.memberPortraits?.find(x=>x.id===memberId);
+    if(!m)throw new ApiError('invalid','Choose a driver from your team members.');
+    this.drivers.set(key,{memberId,name:m.name,at:new Date().toISOString()});this.version++;return this.driverEntry(eventId,teamId);
+  }
+  async listEventDrivers(eventId:string):Promise<EventDriverRow[]>{
+    this.driversStaff(eventId);
+    return (await this.listTeams(eventId)).map(t=>({teamId:t.id,number:t.number,name:t.name,school:t.school,driver:this.driverEntry(eventId,t.id)}));
+  }
+  async downloadDriverPortrait(eventId:string,teamId:string):Promise<DriverPortrait>{
+    this.driversStaff(eventId);this.teamOrThrow(eventId,teamId);
+    const d=this.drivers.get(`${eventId}:${teamId}`);if(!d)throw new ApiError('not-found','No driver nominated');
+    const m=this.compulsoryAssets.get(`${eventId}:${teamId}`)?.memberPortraits?.find(x=>x.id===d.memberId);
+    if(!m?.photoBase64)throw new ApiError('not-found','Driver portrait unavailable');
+    return {teamId,memberId:m.id,name:m.name,fileName:m.fileName??'portrait.jpg',mime:m.photoMime??'image/jpeg',base64:m.photoBase64};
   }
   async getCompulsoryAssets(eventId:string,teamId:string):Promise<TeamCompulsoryAssets> {
     this.mediaAccess(eventId,teamId);

@@ -18,7 +18,7 @@ const PASSTHROUGH = /^(getSession|onAuthChange|download[A-Z].*|showScreenLink|pu
 const READ_NAMES = new Set([
   'submissionGuideState', 'schedulingState', 'mySchedule', 'submissionState', 'canCreateEvent', 'platformAccess',
   'eventBranding', 'drawLotsState', 'resultMailState', 'previewResultsPacket', 'latestSnapshot', 'publicStandings',
-  'releasedResults', 'teamBrandingProfile',
+  'releasedResults', 'teamBrandingProfile', 'teamDriver',
 ]);
 const isRead = (name: string) => READ_NAMES.has(name) || /^(list|get|my)[A-Z]/.test(name);
 

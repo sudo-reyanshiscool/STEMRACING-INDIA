@@ -1,5 +1,6 @@
 import type {TeamAccount,AccountImportRow,AccountImportResult} from './team-accounts';
 import type {TeamBrandingProfile,BrandingAssetFile} from './team-branding';
+import type {TeamDriver,EventDriverRow,DriverPortrait} from './team-drivers';
 import type {CompetitionLevel,EventBranding,NewEvent} from './event-branding';
 import type {NamedEventInput,EventNameInput,BatchRole,BatchOutcome} from './event-naming';
 import type {ScheduleDoc,ScheduleState,TeamSchedule} from '../scheduling';
@@ -374,6 +375,14 @@ export interface Api {
   publishShowScreen(eventId: string, n: number, state: Record<string, unknown>): Promise<void>;
   teamBrandingProfile(eventId:string,teamId:string):Promise<TeamBrandingProfile>;
   downloadTeamBrandAsset(eventId:string,teamId:string,key:string,version:string):Promise<BrandingAssetFile>;
+  /** The team's nominated driver, or null. Readable by the team and event staff. */
+  teamDriver(eventId: string, teamId: string): Promise<TeamDriver | null>;
+  /** The team's manager, the Organiser or the Chair. Null clears the nomination. The member must be on the team's member list. */
+  setTeamDriver(eventId: string, teamId: string, memberId: string | null): Promise<TeamDriver | null>;
+  /** Every team with its driver. Organiser, Chair and spectator only. */
+  listEventDrivers(eventId: string): Promise<EventDriverRow[]>;
+  /** A nominated driver's portrait. Organiser, Chair and spectator only. */
+  downloadDriverPortrait(eventId: string, teamId: string): Promise<DriverPortrait>;
   getCompulsoryAssets(eventId: string, teamId: string): Promise<TeamCompulsoryAssets>;
   saveTeamColours(eventId: string, teamId: string, colours: TeamColours, revision?: number): Promise<TeamColours>;
   saveTeamMemberPortraits(eventId: string, teamId: string, members: TeamMemberPortrait[], revision?: number): Promise<TeamMemberPortrait[]>;
