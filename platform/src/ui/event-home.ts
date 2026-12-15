@@ -12,8 +12,9 @@ import { PANEL_LABEL, roleLabel } from './labels';
 import { parseHash, routeHref, type Route } from './router';
 import { deleteEventControl } from './delete-event';
 import { renameEventControl } from './rename-event';
+import { eventDatesControl } from './event-dates';
 import { canShowcase, showcaseHref } from '../api/showcase';
-import { eventDate } from './shell';
+import { eventDates } from './shell';
 import { passCheckPanel } from './pass-reference';
 
 export async function eventHomeScreen(ctx: Ctx, eventId: string): Promise<HTMLElement> {
@@ -57,7 +58,7 @@ export async function eventHomeScreen(ctx: Ctx, eventId: string): Promise<HTMLEl
       event.competitionLevel?eventIdentity(event,await ctx.api.eventBranding(event.id)):null,
       h('h1', null, event.name),
       h('ul', { class: 'masthead__meta' },
-        event.startsOn ? h('li', null, h('time', { datetime: event.startsOn }, eventDate(event.startsOn))) : null,
+        event.startsOn ? h('li', null, h('time', { datetime: event.startsOn }, eventDates(event.startsOn, event.endsOn))) : null,
         event.resultsReleased ? h('li', null, h('strong', null, 'Results released')) : null,
         mine.length > 0 ? h('li', null, h('span', null, 'You are: ', h('strong', null, mine.join('; ')))) : null),
     ),
@@ -78,6 +79,7 @@ export async function eventHomeScreen(ctx: Ctx, eventId: string): Promise<HTMLEl
     spectatorOnly(roles) ? null : passCheckPanel(ctx, eventId, roles),
     has('organiser','chair') ? await inspectionScopeControl(ctx,eventId) : null,
     has('organiser', 'chair') && !spectatorOnly(roles) ? renameEventControl(ctx, event) : null,
+    has('organiser', 'chair') && !spectatorOnly(roles) ? eventDatesControl(ctx, event) : null,
     has('organiser') ? deleteEventControl(ctx, event) : null,
   );
 }

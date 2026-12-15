@@ -61,3 +61,23 @@ export function validateNamedEvent(i:NamedEventInput):string|null{
   if(i.startsOn&&!/^\d{4}-\d{2}-\d{2}$/.test(i.startsOn))return 'Dates must be valid (YYYY-MM-DD).';
   return null;
 }
+
+/** An event runs for one to seven days, counting both the first and the last. */
+export const MAX_EVENT_DAYS=7;
+const isoDay=/^(\d{4})-(\d{2})-(\d{2})$/;
+const dayNumber=(iso:string):number|null=>{
+  const m=isoDay.exec(iso);if(!m)return null;
+  const t=Date.UTC(Number(m[1]),Number(m[2])-1,Number(m[3]));const d=new Date(t);
+  return d.getUTCFullYear()===Number(m[1])&&d.getUTCMonth()===Number(m[2])-1&&d.getUTCDate()===Number(m[3])?t/86400000:null;
+};
+/** The reason these dates cannot be saved, or null. A blank last day means a single-day event. */
+export function checkEventDates(startsOn:string,endsOn:string|null|undefined):string|null{
+  const a=dayNumber(startsOn);
+  if(a===null)return 'Enter the first day as a real date.';
+  if(!endsOn)return null;
+  const b=dayNumber(endsOn);
+  if(b===null)return 'Enter the last day as a real date.';
+  if(b<a)return 'The last day cannot be before the first day.';
+  if(b-a>=MAX_EVENT_DAYS)return `An event can run for at most ${MAX_EVENT_DAYS} days.`;
+  return null;
+}

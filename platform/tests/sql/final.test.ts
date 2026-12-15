@@ -285,7 +285,7 @@ describe('hardening across the whole schema after 0004', () => {
       'resolve_team_concern', 'restore_event', 'restore_team_photo_version', 'result_mail_state',
       'save_card_review', 'save_event_award', 'save_inspection_scope', 'save_race',
       'save_racing_setup', 'save_schedule', 'save_submission_rules', 'save_team_account', 'save_team_media_details',
-      'scheduling_state', 'set_judge_assignment', 'set_judge_exemption', 'set_judge_name',
+      'scheduling_state', 'set_event_dates', 'set_judge_assignment', 'set_judge_exemption', 'set_judge_name',
       'set_manager_pass_name', 'set_organiser_visibility', 'set_owner_hide_mode', 'set_pass_portrait', 'set_pass_portrait', 'set_team_account_pass',
       'set_team_contact', 'set_team_driver', 'show_screen_link', 'snapshot_inputs', 'specification_visible',
       'submission_guide_state', 'submission_state', 'submit_inspection', 'submit_team_concern',
