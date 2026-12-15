@@ -26,6 +26,18 @@ export function eventDate(iso: string): string {
   return month ? `${Number(m[3])} ${month} ${m[1]}` : iso;
 }
 
+/** 2027-02-27 to 2027-02-28 becomes 27-28 Feb 2027; across months 28 Feb - 2 Mar 2027; no last day is just the first day. */
+export function eventDates(startIso: string, endIso?: string | null): string {
+  const a = /^(\d{4})-(\d{2})-(\d{2})/.exec(startIso), b = endIso ? /^(\d{4})-(\d{2})-(\d{2})/.exec(endIso) : null;
+  if (!a || !b || endIso === startIso) return eventDate(startIso);
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const first = `${Number(a[3])}`, last = eventDate(endIso!);
+  if (a[1] === b[1] && a[2] === b[2]) return `${first}\u2013${last}`;
+  const month = months[Number(a[2]) - 1];
+  if (a[1] === b[1]) return `${first} ${month} \u2013 ${last}`;
+  return `${eventDate(startIso)} \u2013 ${last}`;
+}
+
 export function mountShell(root: HTMLElement): Shell {
   const main = h('main', { id: 'main', tabindex: '-1' });
   const who = h('div', { class: 'who' });
@@ -78,7 +90,7 @@ export function mountShell(root: HTMLElement): Shell {
       rail.replaceChildren(
         h('a', { class: 'event-rail__event', href: `#/event/${encodeURIComponent(event.id)}` },
           h('span', { class: 'event-rail__name' }, event.name),
-          event.startsOn ? h('span', { class: 'event-rail__date' }, eventDate(event.startsOn)) : null),
+          event.startsOn ? h('span', { class: 'event-rail__date' }, eventDates(event.startsOn, event.endsOn)) : null),
         toggle, nav);
     },
     setLoading(value) {

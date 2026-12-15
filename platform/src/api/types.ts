@@ -100,7 +100,7 @@ export interface PlatformAccess {
 export type Role = 'organiser' | 'chair' | 'lead_judge' | 'judge' | 'scrutineer' | 'race_official' | 'team_manager' | 'spectator' | 'team_member';
 export type Panel = PanelId;
 export interface Session { userId: string; email: string }
-export interface EventRow { competitionLevel?:CompetitionLevel; id: string; name: string; startsOn: string | null; ruleset: Ruleset; resultsReleased: boolean;
+export interface EventRow { competitionLevel?:CompetitionLevel; id: string; name: string; startsOn: string | null; endsOn?: string | null; ruleset: Ruleset; resultsReleased: boolean;
   /** Naming parts. customName is true for names typed by hand, including every event created before automatic names. */
   city?: string | null; season?: string | null; regionalNumber?: number | null; customName?: boolean }
 export interface TeamRow { id: string; eventId: string; number: string; name: string; school: string }
@@ -258,6 +258,8 @@ export interface Api {
   createEvents(items: NamedEventInput[]): Promise<EventRow[]>;
   /** Organisers and Chairs only. */
   renameEvent(eventId: string, i: EventNameInput): Promise<EventRow>;
+  /** Organisers and Chairs set the first and last day. No last day means a single day; at most seven days in all. */
+  setEventDates(eventId: string, i: { startsOn: string; endsOn: string | null }): Promise<EventRow>;
   /** Invites one person to several events, sending a single email; signing in claims every invitation. */
   inviteToEvents(eventIds: string[], i: { name?: string; email: string; role: BatchRole }): Promise<BatchOutcome[]>;
   eventBranding(eventId:string):Promise<EventBranding>;

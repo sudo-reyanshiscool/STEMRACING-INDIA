@@ -1,7 +1,7 @@
 import {assembleTeamBrandingProfile,type BrandingAssetFile} from './team-branding';
 import type {TeamDriver,EventDriverRow,DriverPortrait} from './team-drivers';
 import {validateEventLogos,type EventLogos,type NewEvent} from './event-branding';
-import {eventDisplayName,nextRegionalNumber,normaliseCity,normaliseSeason,SEASON_HINT,validateNamedEvent,MAX_BATCH_EVENTS,type NamedEventInput,type EventNameInput,type BatchRole,type BatchOutcome} from './event-naming';
+import {checkEventDates,eventDisplayName,nextRegionalNumber,normaliseCity,normaliseSeason,SEASON_HINT,validateNamedEvent,MAX_BATCH_EVENTS,type NamedEventInput,type EventNameInput,type BatchRole,type BatchOutcome} from './event-naming';
 import {MemoryPasses} from './passes-memory';
 import {MemoryTeamAccounts} from './team-accounts-memory';
 import type {AccountImportRow,ManagerEntry} from './team-accounts';
@@ -813,6 +813,16 @@ export class MemoryApi implements Api {
       n=i.regionalNumber??(e.regionalNumber&&e.season===season&&e.city?.toLowerCase()===city.toLowerCase()?e.regionalNumber:nextRegionalNumber(this.activeEvents(),city,season,eventId));
     }
     Object.assign(e,{name:eventDisplayName(e.competitionLevel,city,season,n),customName:false,city,season,regionalNumber:n});
+    return copy(e);
+  }
+  async setEventDates(eventId:string,i:{startsOn:string;endsOn:string|null}) {
+    this.require(eventId,'chair','organiser');
+    const e=this.events.find(x=>x.id===eventId);
+    if(!e||this.deletedEvents.has(eventId))throw new ApiError('forbidden','Only organisers and Chairs can change event dates');
+    const bad=checkEventDates(i.startsOn,i.endsOn);
+    if(bad)throw new ApiError('invalid',bad);
+    e.startsOn=i.startsOn;
+    if(i.endsOn&&i.endsOn!==i.startsOn)e.endsOn=i.endsOn;else delete e.endsOn;
     return copy(e);
   }
   async inviteToEvents(eventIds:string[],i:{name?:string;email:string;role:BatchRole}) {
